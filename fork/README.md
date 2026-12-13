@@ -22,6 +22,20 @@ files, so updates from Pollen merge cleanly. Offline mode is on unless `REACHY_M
 These are defaults: a value you set in the environment, the instance `.env` or the settings
 page wins. Choosing *Built-in server* in the settings page goes back to Pollen's server.
 
+## Web search and weather, from servers you choose
+
+Pollen's search and weather tools run on Pollen's Hugging Face Spaces and are off here. The
+fork's own two are off too until you give them an address; then they're offered to every
+personality whose tools you haven't hand-picked (like Pollen's NFC personality tool).
+
+| tool | needs | what leaves the robot |
+|---|---|---|
+| `local_web_search` | `REACHY_MINI_SEARCH_URL`: your [SearXNG](https://docs.searxng.org) with JSON results allowed | the search words, to your SearXNG only |
+| `local_weather` | `REACHY_MINI_WEATHER_URL` ([Open-Meteo](https://open-meteo.com): self-hosted, or the public API, free, no key) and `REACHY_MINI_WEATHER_LOCATION` (`lat,lon`) | home's coordinates; place names only if you also set `REACHY_MINI_WEATHER_GEOCODING_URL` |
+
+Optional: `REACHY_MINI_WEATHER_PLACE` (what to call home), `REACHY_MINI_WEATHER_UNITS`
+(`fahrenheit` or `celsius`). See `.env.example`.
+
 ## Answer when it hears its name
 
 Off by default (`name_mode.py`). When on, the robot hears and transcribes everything but only
