@@ -44,7 +44,7 @@ POLLEN_SPACE_ALIAS_PREFIX = "pollen_robotics_"
 
 _FALSY = {"0", "false", "no", "off"}
 _TRUTHY = {"1", "true", "yes", "on"}
-_BUNDLED_VAD_DIR = Path(__file__).parent / "bundled" / "silero-vad"
+_BUNDLED_VAD_DIR = Path(__file__).parent / "bundled" / "vad"
 
 Scope = MutableMapping[str, Any]
 Message = MutableMapping[str, Any]
