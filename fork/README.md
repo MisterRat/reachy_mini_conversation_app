@@ -22,6 +22,23 @@ files, so updates from Pollen merge cleanly. Offline mode is on unless `REACHY_M
 These are defaults: a value you set in the environment, the instance `.env` or the settings
 page wins. Choosing *Built-in server* in the settings page goes back to Pollen's server.
 
+## Answer when it hears its name
+
+Off by default (`name_mode.py`). When on, the robot hears and transcribes everything but only
+answers a sentence with its name in it, or one said within a few seconds after its last reply,
+so a conversation flows without repeating the name. Talk that isn't for the robot neither gets
+an answer nor cuts it off mid-sentence; the person it's talking with still can.
+
+| setting | default | |
+|---|---|---|
+| `REACHY_MINI_NAME_MODE` | `false` | on / off |
+| `REACHY_MINI_NAME` | `Reachy` | the name; matched the way speech recognition spells it ("Richie", "Ritchie", "Reachie"…), not words that merely sound close ("reach", "ready") |
+| `REACHY_MINI_NAME_FOLLOW_UP_SECONDS` | `8` | follow-up window after each reply; `0` = the name every time |
+
+It uses the voice server's `create_response: false`: the server transcribes each sentence and
+waits; the app asks for an answer only when it should. Sentences it doesn't answer stay in the
+conversation as context.
+
 ## Checked on every change
 
 **Fork checks** (`.github/workflows/fork-checks.yml`) start the local-first robot software in
