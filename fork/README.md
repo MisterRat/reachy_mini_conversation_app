@@ -1,0 +1,60 @@
+# Local-first fork of the conversation app
+
+This fork of [pollen-robotics/reachy_mini_conversation_app](https://github.com/pollen-robotics/reachy_mini_conversation_app)
+keeps every feature and reaches nothing on the internet unless you turn it on. It is the
+conversation app [Reachy Mini Local Studio](https://github.com/MisterRat/Reachy_Mini_Local_Studio)
+installs on the robot, next to the [local-first robot software](https://github.com/MisterRat/reachy_mini).
+
+## What's different
+
+Everything is in `src/reachy_mini_conversation_app/local_first.py`, with one-line hooks in Pollen's
+files, so updates from Pollen merge cleanly. Offline mode is on unless `REACHY_MINI_OFFLINE=0`:
+
+| Pollen's app | this fork |
+|---|---|
+| voice through Pollen's session server on Hugging Face (sends your HF token and the robot's hardware ID) | your own [speech-to-speech](https://github.com/huggingface/speech-to-speech) server, default `ws://127.0.0.1:8765/v1/realtime` |
+| web search, weather and Pollen-docs tools on Pollen's Hugging Face Spaces (a search sends what was asked) | skipped unless `REACHY_MINI_POLLEN_CLOUD_TOOLS=1` |
+| `get_time` looks up your timezone from your public IP (`ipwho.is`) | the robot's own timezone |
+| Silero speech-detection model downloaded from GitHub on first use | shipped in the package (checked against Pollen's pinned SHA-256) |
+| Hugging Face downloads and telemetry | cache only, no telemetry |
+| settings page open to every device on the network | other devices need the robot's access token (`Authorization: Bearer`, `X-Reachy-Token`, or open `…/?token=<token>` once); the robot itself never does |
+
+These are defaults: a value you set in the environment, the instance `.env` or the settings
+page wins. Choosing *Built-in server* in the settings page goes back to Pollen's server.
+
+## Checked on every change
+
+**Fork checks** (`.github/workflows/fork-checks.yml`) start the local-first robot software in
+mockup simulation and run the app with default settings for 60 s under `strace`
+(`fork/ci/app_check.py`). Only local traffic passes: the robot's API, the voice server address,
+the app's own page, mDNS. `--online` turns offline mode off to prove the check notices: it
+catches Pollen's session server and telemetry. Audio and video are off there (CI has no WebRTC
+plugin), so it covers start-up and the voice-backend connection, not a live conversation.
+
+Run it yourself (Linux, `sudo apt install strace`):
+
+```
+uv sync
+uv pip install "reachy-mini[mujoco] @ git+https://github.com/MisterRat/reachy_mini@main"
+uv run --no-sync python fork/ci/app_check.py
+```
+
+## Following Pollen
+
+The same automation as the robot fork ([its fork/README.md](https://github.com/MisterRat/reachy_mini/blob/main/fork/README.md)):
+
+| workflow | when | what you do |
+|---|---|---|
+| **Sync with Pollen** (`upstream-sync.yml`) | Mondays, or *Run workflow* | PR *Update from Pollen*: green → **Merge** |
+| **Follow Pollen's releases** (`pollen-release.yml`) | daily | nothing: Pollen's `vX.Y.Z` becomes `vX.Y.Z-local` once every check passes, and Studio is told |
+| **Fork checks** (`fork-checks.yml`) | every PR, push and release | nothing, unless one goes red |
+
+Conflicts push nothing and open an issue *Pollen update needs a hand*.
+
+**One-time setup:** the `SYNC_TOKEN` token from the robot fork's setup also needs this
+repository: GitHub → Settings → Developer settings → Fine-grained tokens → *Reachy fork sync* →
+**Repository access** → add `reachy_mini_conversation_app` → **Update**. Then add the same token as
+the secret `SYNC_TOKEN` here (Settings → Secrets and variables → Actions).
+
+Pollen's *Sync PR Preview to Hugging Face Space* workflow publishes to Pollen's Hugging Face Space and
+always fails in a fork: disable it in **Actions** → *⋯* → **Disable workflow**.
