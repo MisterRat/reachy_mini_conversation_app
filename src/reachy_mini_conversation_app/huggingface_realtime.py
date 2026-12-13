@@ -52,6 +52,8 @@ from reachy_mini_conversation_app.gestures import (
     prepare_gesture_session,
     fetch_optimized_model_in_background,
 )
+from reachy_mini_conversation_app.name_mode import NameGate
+from reachy_mini_conversation_app.name_mode import settings_from_env as name_mode_settings
 from reachy_mini_conversation_app.streaming import AdditionalOutputs, audio_to_int16
 from reachy_mini_conversation_app.audio.local_vad import SileroVAD
 from reachy_mini_conversation_app.tools.core_tools import (
@@ -221,6 +223,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
         self._last_response_rejected: bool = False
         self._turn_user_done_at: float | None = None
         self._turn_response_created_at: float | None = None
+        self._name_gate = NameGate(name_mode_settings())
         self._turn_first_audio_at: float | None = None
         self._startup_greeting_sent = False
         self._in_flight_tool_calls: set[str] = set()
@@ -533,7 +536,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                         model="gpt-4o-transcribe",
                         language=get_session_language(),
                     ),
-                    turn_detection=ServerVad(type="server_vad", interrupt_response=True),
+                    turn_detection=self._name_gate.server_vad(ServerVad(type="server_vad", interrupt_response=True)),
                 ),
                 output=RealtimeAudioConfigOutputParam(
                     format=_native_rate_audio_pcm(),  # type: ignore[typeddict-item]
@@ -1296,7 +1299,11 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                         self._turn_user_done_at = None
                         self._turn_response_created_at = None
                         self._turn_first_audio_at = None
-                        await self._interrupt_playback()
+                        if not self._name_gate.enabled:
+                            await self._interrupt_playback()
+                        elif self._name_gate.may_interrupt():
+                            # The server doesn't cancel by itself in name mode.
+                            await self._interrupt_playback(cancel_response_id=self._active_response_id)
                         self._set_listening(server=True)
                         logger.debug("User speech started")
 
@@ -1321,6 +1328,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                         self._active_response_id = event.response.id
                         self._playback_interrupted = False
                         self._mark_activity("response_created")
+                        self._name_gate.reply_started()
                         self.deps.movement_manager.set_speaking(True)
                         self._response_done_event.clear()
                         self._response_started_or_rejected_event.set()
@@ -1347,6 +1355,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                         # Resume tracking for responses that emit no audio (text-only / tool-only).
                         self.deps.movement_manager.set_speaking(False)
                         self._start_loading_gestures()
+                        self._name_gate.reply_finished()
                         self._response_done_event.set()
                         self._response_started_or_rejected_event.set()
                         if self._nfc_transition and not self._nfc_speech_done_event.is_set():
@@ -1390,6 +1399,8 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                         if not transcript:
                             logger.debug("Ignoring empty user transcript")
                             continue
+                        if not self._name_gate.should_answer(transcript):
+                            continue
 
                         self._turn_user_done_at = time.perf_counter()
                         self._turn_response_created_at = None
@@ -1401,6 +1412,8 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                         self._emit_transcript("user", transcript, True)
                         self._turn_had_reaction = False
                         self._play_gesture(transcript, "react")
+                        if self._name_gate.enabled:
+                            await self._safe_response_create()
 
                     if event.type == "response.output_audio_transcript.delta":
                         # A reply that moves the robot through a tool gets no gesture on top.
@@ -1610,6 +1623,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                 and not self._playback_interrupted
                 and self._audio_response_id is not None
                 and (self.playback_until > received_at or self.playback_pending_frames > 0)
+                and self._name_gate.may_interrupt()
             )
             try:
                 # Inline: ~2 ms per 32 ms chunk, cheaper than a thread hop on every frame.
