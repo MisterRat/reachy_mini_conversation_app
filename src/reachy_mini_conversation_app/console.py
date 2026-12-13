@@ -42,6 +42,7 @@ from reachy_mini_conversation_app.config import (
 )
 from reachy_mini_conversation_app.prompts import get_session_voice, get_session_language, get_session_instructions
 from reachy_mini_conversation_app.streaming import AdditionalOutputs, audio_to_float32
+from reachy_mini_conversation_app.local_first import protect_settings_app
 from reachy_mini_conversation_app.rfid_routes import RfidController, register_rfid_methods
 from reachy_mini_conversation_app.memory_routes import register_memory_methods
 from reachy_mini_conversation_app.profile_store import canonical_profile_name
@@ -638,6 +639,7 @@ class LocalStream:
         if self._settings_app is None:
             return
         settings_app = self._settings_app
+        protect_settings_app(settings_app)
 
         static_dir = Path(__file__).parent / "static"
         index_file = static_dir / "index.html"

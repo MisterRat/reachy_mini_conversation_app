@@ -1,0 +1,187 @@
+# Follow Pollen's releases: for each Pollen release vX.Y.Z, publish the
+# fork's matching release vX.Y.Z-local = Pollen's release + the fork's changes.
+#
+# Runs every day, or now with Actions -> "Follow Pollen's releases" -> Run
+# workflow (optionally naming a Pollen release). It also picks up new fork
+# features: when main has changed since the last vX.Y.Z-local, it publishes
+# vX.Y.Z-local.2, .3, ... for the same Pollen release.
+#
+# The release is only published when every fork check passes (Pollen's unit
+# tests, and the app on the simulated robot with its network calls recorded).
+# Studio installs the newest one on the robot, and Studio is told about it.
+#
+# Conflicts: nothing is published; an issue "Pollen release vX.Y.Z needs a
+# hand" lists the files.
+#
+# Needs the repository secret SYNC_TOKEN (see fork/README.md).
+name: Follow Pollen's releases
+
+on:
+  schedule:
+    - cron: "57 15 * * *"  # every day 15:57 UTC (09:57 in Paris)
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Pollen release to follow, e.g. v1.16.0 (empty: the newest)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pollen-release
+
+env:
+  STUDIO_REPO: MisterRat/Reachy_Mini_Local_Studio
+
+jobs:
+  build:
+    name: Build the fork's release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      publish: ${{ steps.apply.outputs.publish }}
+      branch: ${{ steps.pick.outputs.branch }}
+      pollen: ${{ steps.pick.outputs.pollen }}
+      tag: ${{ steps.apply.outputs.tag }}
+    steps:
+      - name: Check the one-time setup
+        env:
+          SYNC_TOKEN: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          if [ -z "$SYNC_TOKEN" ]; then
+            {
+              echo "### One-time setup needed"
+              echo "Add the repository secret **SYNC_TOKEN** (a fine-grained personal access token)."
+              echo "Steps: fork/README.md, section *One-time setup*."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_TOKEN }}
+
+      - name: Fetch Pollen's code
+        run: |
+          git remote add upstream https://github.com/pollen-robotics/reachy_mini_conversation_app.git
+          git fetch --quiet upstream main
+          git fetch --quiet upstream 'refs/tags/v*:refs/tags/v*' || git fetch --quiet upstream --tags
+          git fetch --quiet origin --tags --force
+          git config user.name "fork-release"
+          git config user.email "fork-release@users.noreply.github.com"
+
+      - name: Pick the Pollen release
+        id: pick
+        env:
+          WANTED: ${{ inputs.tag }}
+        run: |
+          pollen="${WANTED:-$(python3 fork/ci/upstream.py latest-release)}"
+          git rev-parse --verify --quiet "refs/tags/$pollen" > /dev/null || { echo "No Pollen release $pollen"; exit 1; }
+          echo "pollen=$pollen" >> "$GITHUB_OUTPUT"
+          echo "branch=fork-release/$pollen" >> "$GITHUB_OUTPUT"
+          echo "Pollen release: $pollen"
+
+      - name: Put the fork's changes on top of it
+        id: apply
+        env:
+          POLLEN: ${{ steps.pick.outputs.pollen }}
+          BRANCH: ${{ steps.pick.outputs.branch }}
+        run: |
+          set +e
+          # Pollen's release doesn't have the fork's scripts: keep a copy.
+          cp fork/ci/upstream.py "$RUNNER_TEMP/upstream.py"
+          git checkout --quiet -B "$BRANCH" "$POLLEN"
+          python3 "$RUNNER_TEMP/upstream.py" release "$POLLEN" > "$RUNNER_TEMP/release-report.md"
+          code=$?
+          cat "$RUNNER_TEMP/release-report.md"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          [ $code -eq 0 ] || exit 0
+          if grep -q '^unchanged=true' "$GITHUB_OUTPUT"; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tag=$(python3 "$RUNNER_TEMP/upstream.py" next-local-tag "$POLLEN")
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+          git push --force --quiet origin "$BRANCH"
+          echo "Will publish $tag once the checks pass." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Conflicts -> open an issue
+        if: steps.apply.outputs.code == '3'
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+          POLLEN: ${{ steps.pick.outputs.pollen }}
+          FILES: ${{ steps.apply.outputs.conflicts }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Pollen release $POLLEN needs a hand"
+          {
+            echo "The fork's changes don't apply to Pollen's release $POLLEN by themselves."
+            echo
+            for f in $FILES; do echo "- \`$f\`"; done
+            echo
+            echo "Details: $RUN_URL"
+            echo
+            echo "Nothing was published. Resolve it in a session (usually: sync main first)."
+          } > issue.md
+          number=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number')
+          if [ -n "$number" ]; then gh issue comment "$number" --body-file issue.md
+          else gh issue create --title "$title" --body-file issue.md; fi
+          exit 1
+
+      - name: Other failure
+        if: steps.apply.outputs.code != '0' && steps.apply.outputs.code != '3'
+        run: exit 1
+
+  checks:
+    name: Check it
+    needs: build
+    if: needs.build.outputs.publish == 'true'
+    uses: ./.github/workflows/fork-checks.yml
+    with:
+      ref: ${{ needs.build.outputs.branch }}
+
+  publish:
+    name: Publish ${{ needs.build.outputs.tag }}
+    needs: [build, checks]
+    if: needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          ref: ${{ needs.build.outputs.branch }}
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_TOKEN }}
+
+      - name: Tag and publish the release
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+          TAG: ${{ needs.build.outputs.tag }}
+          POLLEN: ${{ needs.build.outputs.pollen }}
+        run: |
+          git tag "$TAG"
+          git push --quiet origin "$TAG"
+          {
+            echo "Pollen's [$POLLEN](https://github.com/pollen-robotics/reachy_mini_conversation_app/releases/tag/$POLLEN) with this fork's changes:"
+            echo "your own local voice server by default, no internet unless you switch it on, access token for the settings page."
+            echo
+            echo "Checked before publishing: Pollen's tests, lint and types, and the app on the simulated robot"
+            echo "with every network call recorded (no outside traffic with the default settings)."
+            echo
+            echo "**Install:** Reachy Mini Local Studio → *Conversation* → *Install*."
+          } > notes.md
+          gh release create "$TAG" --title "$TAG" --notes-file notes.md --verify-tag
+          echo "### Published $TAG" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Tell Studio
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          gh api "repos/$STUDIO_REPO/dispatches" -f event_type=conversation-release -f "client_payload[tag]=$TAG" \
+            || echo "::warning::Couldn't tell Studio (does SYNC_TOKEN include $STUDIO_REPO?). Studio checks every day anyway."
