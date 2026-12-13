@@ -4,8 +4,8 @@
 # - Conversation app on the simulated robot: the local-first daemon (MisterRat/reachy_mini) in
 #   mockup simulation, then the app with default settings for 60 s under strace. Only local
 #   traffic is allowed (fork/ci/app_check.py).
-# - Full gate (ruff, mypy, pytest) on pushes and releases; on pull requests Pollen's own
-#   lint, typecheck and pytest workflows already run.
+# - Full gate (ruff, mypy, pytest), the one fork releases depend on (Pollen's own
+#   workflows can't be called from the release job).
 name: Fork checks
 
 on:
@@ -67,7 +67,6 @@ jobs:
 
   gate:
     name: Lint, types, tests
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -79,8 +78,22 @@ jobs:
         with:
           python-version: "3.12"
           enable-cache: true
+      # The same preparation as Pollen's pytest.yml: a test .env, and the emotions dataset
+      # fetched beforehand (the app itself runs offline and only reads the cache).
+      - name: Set HF_HOME
+        run: |
+          echo "HF_HOME=${RUNNER_TEMP}/.hf" >> "$GITHUB_ENV"
+          mkdir -p "${RUNNER_TEMP}/.hf"
+      - name: Create test .env
+        run: printf "OPENAI_API_KEY=test-dummy\n" > .env
       - name: Install
         run: uv sync --frozen --group dev
+      - name: Prefetch the emotions dataset
+        run: |
+          .venv/bin/python -c "
+          from huggingface_hub import snapshot_download
+          snapshot_download(repo_id='pollen-robotics/reachy-mini-emotions-library', repo_type='dataset', etag_timeout=120, max_workers=4)
+          "
       - name: Ruff
         run: uv run --no-sync ruff check . && uv run --no-sync ruff format --check .
       - name: Mypy
