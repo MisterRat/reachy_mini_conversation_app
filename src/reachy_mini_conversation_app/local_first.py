@@ -38,6 +38,11 @@ TOKEN_ENV = "REACHY_MINI_ACCESS_TOKEN"
 TOKEN_FILE_ENV = "REACHY_MINI_ACCESS_TOKEN_FILE"
 DEFAULT_TOKEN_FILE = Path("~/.config/reachy_mini/access_token")
 DEFAULT_LOCAL_REALTIME_URL = "ws://127.0.0.1:8765/v1/realtime"
+SEARCH_URL_ENV = "REACHY_MINI_SEARCH_URL"
+WEATHER_URL_ENV = "REACHY_MINI_WEATHER_URL"
+WEATHER_LOCATION_ENV = "REACHY_MINI_WEATHER_LOCATION"
+LOCAL_SEARCH_TOOL = "local_web_search"
+LOCAL_WEATHER_TOOL = "local_weather"
 TOKEN_COOKIE = "reachy_token"
 TOKEN_QUERY = "token"
 POLLEN_SPACE_ALIAS_PREFIX = "pollen_robotics_"
@@ -69,6 +74,18 @@ def tool_allowed(tool_name: str) -> bool:
     """Return False for a tool of Pollen's preinstalled Spaces while those are switched off."""
     # Space tools are named <space alias>__<tool>, and Pollen's aliases start with its owner name.
     return not tool_name.startswith(POLLEN_SPACE_ALIAS_PREFIX) or "__" not in tool_name or pollen_cloud_tools_enabled()
+
+
+def offered_local_tools(listed: list[str], explicit_toolset: bool) -> list[str]:
+    """Return the fork's search and weather tools to add: set up, not listed yet, and no hand-picked toolset."""
+    if explicit_toolset:
+        return []
+    wanted = []
+    if os.environ.get(SEARCH_URL_ENV, "").strip():
+        wanted.append(LOCAL_SEARCH_TOOL)
+    if os.environ.get(WEATHER_URL_ENV, "").strip() and os.environ.get(WEATHER_LOCATION_ENV, "").strip():
+        wanted.append(LOCAL_WEATHER_TOOL)
+    return [name for name in wanted if name not in listed]
 
 
 def system_timezone() -> str | None:
