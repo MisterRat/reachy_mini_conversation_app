@@ -56,6 +56,14 @@ uv pip install "reachy-mini[mujoco] @ git+https://github.com/MisterRat/reachy_mi
 uv run --no-sync python fork/ci/app_check.py
 ```
 
+## Releases carry the wheel
+
+Every `vX.Y.Z-local` release has the installable wheel attached
+(`.github/workflows/release-wheel.yml`, built from the tag with its LFS files and refused if any
+file in it is still an LFS pointer). Studio downloads it on your computer, checks GitHub's SHA-256
+and installs it on the robot, so the robot needs no Git or build tools. To attach it to an older
+release: Actions → *Attach the wheel to a release* → Run workflow.
+
 ## Following Pollen
 
 The same automation as the robot fork ([its fork/README.md](https://github.com/MisterRat/reachy_mini/blob/main/fork/README.md)):

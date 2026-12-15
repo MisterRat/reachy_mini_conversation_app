@@ -178,6 +178,26 @@ jobs:
           gh release create "$TAG" --title "$TAG" --notes-file notes.md --verify-tag
           echo "### Published $TAG" >> "$GITHUB_STEP_SUMMARY"
 
+  wheel:
+    name: Attach the wheel
+    needs: [build, publish]
+    if: needs.build.outputs.publish == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-wheel.yml
+    with:
+      tag: ${{ needs.build.outputs.tag }}
+    secrets:
+      SYNC_TOKEN: ${{ secrets.SYNC_TOKEN }}
+
+  # Only once the wheel is attached: Studio installs that file.
+  tell-studio:
+    name: Tell Studio
+    needs: [build, wheel]
+    if: needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
       - name: Tell Studio
         env:
           GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
