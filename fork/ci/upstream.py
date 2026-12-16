@@ -167,7 +167,10 @@ def latest_local_tag(tag: str) -> str | None:
 
 def release(tag: str) -> int:
     """Put the fork's changes on top of Pollen's release ``tag`` (current branch must be at the tag)."""
-    base = git("merge-base", FORK_MAIN, f"{UPSTREAM}/main")
+    # The fork's changes: from where main last took Pollen's code. When main is already
+    # built on this release, that is the release itself (exact); otherwise Pollen's main.
+    on_release = subprocess.run(["git", "merge-base", "--is-ancestor", tag, FORK_MAIN]).returncode == 0
+    base = git("merge-base", FORK_MAIN, tag if on_release else f"{UPSTREAM}/main")
     with tempfile.NamedTemporaryFile("w", suffix=".patch", delete=False) as fh:
         fh.write(git("diff", "--binary", base, FORK_MAIN) + "\n")
         patch = fh.name
