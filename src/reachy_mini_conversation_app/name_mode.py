@@ -77,10 +77,14 @@ def name_heard(transcript: str, name: str) -> bool:
     if not wanted:
         return False
     target = _sound_key("".join(wanted))
+    targets = {target}
+    # A name ending in an unstressed "a" is often heard without it: "Gemma" as "Gem".
+    if len(target) >= 4 and target.endswith("a") and not target.endswith("aa"):
+        targets.add(target[:-1])
     # Recognisers split or join names ("Rich y", "Misterat"), so compare runs of one word more or less.
     for size in range(max(1, len(wanted) - 1), len(wanted) + 2):
         for start in range(len(heard) - size + 1):
-            if _sound_key("".join(heard[start : start + size])) == target:
+            if _sound_key("".join(heard[start : start + size])) in targets:
                 return True
     return False
 
