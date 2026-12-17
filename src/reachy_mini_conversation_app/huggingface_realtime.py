@@ -549,6 +549,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                 output=RealtimeAudioConfigOutputParam(
                     format=_native_rate_audio_pcm(),  # type: ignore[typeddict-item]
                     voice=self.get_current_voice(),
+                    speed=config.VOICE_SPEED,
                 ),
             ),
             tools=to_realtime_tools_config(tool_specs),
@@ -586,6 +587,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                         audio=RealtimeAudioConfigParam(
                             output=RealtimeAudioConfigOutputParam(
                                 voice=resolved_voice,
+                                speed=config.VOICE_SPEED,
                             ),
                         ),
                     ),
@@ -595,6 +597,27 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                 logger.warning("Failed to update live session for voice change: %s", e)
                 return "Voice change failed. Will take effect on next connection."
         return "Voice changed. Will take effect on next connection."
+
+    async def change_speed(self, speed: float) -> str:
+        """Change how fast the voice speaks (config.VOICE_SPEED is already set), live when possible."""
+        if self.connection is not None:
+            try:
+                await self.connection.session.update(
+                    session=RealtimeSessionCreateRequestParam(
+                        type="realtime",
+                        audio=RealtimeAudioConfigParam(
+                            output=RealtimeAudioConfigOutputParam(
+                                voice=self.get_current_voice(),
+                                speed=speed,
+                            ),
+                        ),
+                    ),
+                )
+                return f"Voice speed {speed:g}x."
+            except Exception as e:
+                logger.warning("Failed to update live session for speed change: %s", e)
+                return "Saved. The new speed starts with the next conversation."
+        return f"Voice speed {speed:g}x, from the next conversation."
 
     def get_current_voice(self) -> str:
         """Return the voice currently selected for this handler."""
@@ -675,6 +698,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                         audio=RealtimeAudioConfigParam(
                             output=RealtimeAudioConfigOutputParam(
                                 voice=voice,
+                                speed=config.VOICE_SPEED,
                             ),
                         ),
                     ),

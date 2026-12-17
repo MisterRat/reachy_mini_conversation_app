@@ -1833,3 +1833,27 @@ def test_finish_speaking_blocks_the_caller_until_the_handler_is_done() -> None:
         loop.call_soon_threadsafe(loop.stop)
         thread.join(timeout=2)
         loop.close()
+
+
+def test_voice_speed_saves_applies_live_and_survives_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """voice.set_speed saves the speed, sends it to a live session and keeps it for the next run."""
+    monkeypatch.setattr(config, "VOICE_SPEED", 1.0)
+    app = FastAPI()
+    stream = LocalStream(MagicMock(), _rpc_robot(), settings_app=app, instance_path=tmp_path)
+    stream._init_settings_ui_if_needed()
+    applied: list[float] = []
+
+    async def change_speed(speed: float) -> str:
+        applied.append(speed)
+        return f"Voice speed {speed:g}x."
+
+    monkeypatch.setattr(stream.handler, "change_speed", change_speed, raising=False)
+
+    result = _rpc_call(app, "voice.set_speed", {"speed": 1.3})["result"]
+    assert result["speed"] == 1.3 and config.VOICE_SPEED == 1.3
+    assert _rpc_call(app, "conversation.status")["result"]["voice_speed"] == 1.3
+    assert _rpc_call(app, "voice.set_speed", {"speed": 9})["result"]["speed"] == 2.0  # kept within 0.5 to 2
+    assert "error" in _rpc_call(app, "voice.set_speed", {"speed": "fast"})
+    config.VOICE_SPEED = 1.0
+    console_mod.load_settings_into_runtime(tmp_path)
+    assert config.VOICE_SPEED == 2.0
