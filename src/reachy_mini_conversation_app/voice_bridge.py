@@ -820,7 +820,10 @@ class VoiceBridge:
     """The websocket server, on its own thread, listening only on the robot itself."""
 
     def __init__(
-        self, settings: BridgeSettings, vad_factory: Any = _default_vad, transport: httpx.AsyncBaseTransport | None = None
+        self,
+        settings: BridgeSettings,
+        vad_factory: Any = _default_vad,
+        transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         """Serve with *settings*; *vad_factory* and *transport* (stand-in servers) are for tests."""
         self.settings = settings

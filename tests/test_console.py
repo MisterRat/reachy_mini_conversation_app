@@ -1885,3 +1885,44 @@ def test_bridge_setup_points_the_conversation_at_it(tmp_path: Path, monkeypatch:
     assert config.HF_REALTIME_WS_URL == f"ws://127.0.0.1:{vb.DEFAULT_PORT}/v1"
     assert _rpc_call(app, "bridge.get")["result"]["tts_voice"] == "am_fenrir"
     assert _rpc_call(app, "bridge.set", {"enabled": False})["result"]["message"] == "The built-in voice server is off."
+
+
+def test_people_list_edit_and_forget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Studio's People list: list, rename and edit details, forget one, forget everyone; the switch reconnects."""
+    import numpy as np
+
+    from reachy_mini_conversation_app import faces
+
+    monkeypatch.setattr(config, "FACES_ENABLED", False)
+    app = FastAPI()
+    stream = LocalStream(MagicMock(), _rpc_robot(), settings_app=app, instance_path=tmp_path)
+    stream._init_settings_ui_if_needed()
+    store = faces.get_store(tmp_path)
+    assert store is not None
+    v = np.ones(128, dtype=np.float32) / np.sqrt(128)
+    sam = store.add("Sam", ["neighbour"], [v])
+    store.add("Kim", [], [-v])
+
+    listed = _rpc_call(app, "faces.list")["result"]
+    assert sorted(p["name"] for p in listed["people"]) == ["Kim", "Sam"]
+    assert listed["models_ready"] is False and all("faceprints" in p for p in listed["people"])
+    edited = _rpc_call(app, "faces.update", {"id": sam.id, "name": "Samuel", "details": ["plays guitar"]})["result"]
+    assert edited["person"]["name"] == "Samuel" and edited["person"]["details"] == ["plays guitar"]
+    assert _rpc_call(app, "faces.forget", {"id": sam.id})["result"] == {"forgotten": 1}
+    assert _rpc_call(app, "faces.forget", {"all": True})["result"] == {"forgotten": 1}
+    assert "error" in _rpc_call(app, "faces.forget", {"id": "nobody"})
+
+    assert _rpc_call(app, "faces.set_enabled", {"enabled": True})["result"]["enabled"] is True
+    assert config.FACES_ENABLED is True
+    assert _rpc_call(app, "conversation.status")["result"]["faces_enabled"] is True
+
+
+def test_face_tools_are_offered_only_while_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """remember_person and friends join the tools when face recognition is on."""
+    from reachy_mini_conversation_app.local_first import FACE_TOOLS, offered_local_tools
+
+    monkeypatch.setattr(config, "FACES_ENABLED", False)
+    assert not set(FACE_TOOLS) & set(offered_local_tools([], False))
+    monkeypatch.setattr(config, "FACES_ENABLED", True)
+    assert set(FACE_TOOLS) <= set(offered_local_tools([], False))
+    assert not set(FACE_TOOLS) & set(offered_local_tools([], True))  # a hand-picked toolset stays as picked

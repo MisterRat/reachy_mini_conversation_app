@@ -687,6 +687,7 @@ class LocalStream:
                 "personality": config.REACHY_MINI_CUSTOM_PROFILE,
                 "voice": self.get_current_voice(),
                 "voice_speed": config.VOICE_SPEED,
+                "faces_enabled": config.FACES_ENABLED,
                 "language": get_session_language(),
                 "memory_enabled": config.MEMORY_ENABLED,
                 "local_vad_enabled": config.LOCAL_VAD_ENABLED,
@@ -859,6 +860,73 @@ class LocalStream:
                 message = "The built-in voice server is off."
             return {**settings.public(), **bridge_status(), "message": message}
 
+        def _people() -> Any:
+            from reachy_mini_conversation_app import faces
+
+            store = faces.get_store(self._instance_path)
+            if store is None:
+                raise JsonRpcError("No app folder to keep people in", reason="faces_unavailable")
+            return store
+
+        def _faces_status() -> dict[str, object]:
+            from reachy_mini_conversation_app import faces
+
+            watcher = getattr(self.handler, "_face_watcher", None)
+            if not isinstance(watcher, faces.FaceWatcher):
+                watcher = None
+            return {
+                "enabled": config.FACES_ENABLED,
+                "models_ready": faces.models_ready(self._instance_path),
+                "watching": watcher is not None and watcher.error is None,
+                "error": watcher.error if watcher is not None else None,
+            }
+
+        async def _rpc_faces_status(_params: dict[str, object]) -> dict[str, object]:
+            return _faces_status()
+
+        async def _rpc_faces_set_enabled(params: dict[str, object]) -> dict[str, object]:
+            enabled = params.get("enabled")
+            if not isinstance(enabled, bool):
+                raise JsonRpcError("enabled must be a boolean", reason="invalid_params", code=-32602)
+            # The tools and the camera watcher are set up with each conversation: reconnect it.
+            message = self._apply_setting_with_restart(AppSettings(faces_enabled=enabled), "faces")
+            return {**_faces_status(), "enabled": enabled, "message": message}
+
+        async def _rpc_faces_list(_params: dict[str, object]) -> dict[str, object]:
+            store = _people()
+            return {"people": [p.public() for p in store.all()], **_faces_status()}
+
+        async def _rpc_faces_update(params: dict[str, object]) -> dict[str, object]:
+            person_id = params.get("id")
+            if not isinstance(person_id, str):
+                raise JsonRpcError("id must be a string", reason="invalid_params", code=-32602)
+            name = params.get("name")
+            details = params.get("details")
+            if details is not None and not (isinstance(details, list) and all(isinstance(d, str) for d in details)):
+                raise JsonRpcError("details must be a list of strings", reason="invalid_params", code=-32602)
+            person = _people().update(
+                person_id,
+                name=name if isinstance(name, str) else None,
+                details=details,
+            )
+            if person is None:
+                raise JsonRpcError("No such person", reason="not_found")
+            return {"person": person.public()}
+
+        async def _rpc_faces_forget(params: dict[str, object]) -> dict[str, object]:
+            store = _people()
+            if params.get("all") is True:
+                return {"forgotten": store.forget_all()}
+            person_id = params.get("id")
+            if not isinstance(person_id, str) or not store.forget(person_id):
+                raise JsonRpcError("No such person", reason="not_found")
+            return {"forgotten": 1}
+
+        rpc.register("faces.status", _rpc_faces_status)
+        rpc.register("faces.set_enabled", _rpc_faces_set_enabled)
+        rpc.register("faces.list", _rpc_faces_list)
+        rpc.register("faces.update", _rpc_faces_update)
+        rpc.register("faces.forget", _rpc_faces_forget)
         rpc.register("speech.config", _rpc_speech_config)
         rpc.register("bridge.get", _rpc_bridge_get)
         rpc.register("bridge.set", _rpc_bridge_set)
