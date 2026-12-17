@@ -39,7 +39,8 @@ def test_people_file_is_private_and_round_trips(tmp_path: Path) -> None:
     """People are saved readable only by the app, and found again by their faceprint."""
     store = faces.PeopleStore(tmp_path / "people.json")
     dana = store.add("Dana", ["likes fishing", ""], [_unit(1), _unit(1) * 0.99 + _unit(2) * 0.01])
-    assert (os.stat(store.path).st_mode & 0o777) == 0o600
+    if os.name == "posix":  # Windows has no owner-only file mode
+        assert (os.stat(store.path).st_mode & 0o777) == 0o600
     again = faces.PeopleStore(tmp_path / "people.json")
     person, score = again.match(_unit(1))
     assert person is not None and person.name == "Dana" and score > 0.9
@@ -54,11 +55,13 @@ class FakeEngine:
     """Stands in for YuNet + SFace: the 'frame' is just which face (seed) is in view, or None."""
 
     def detect(self, frame: Any) -> list[faces.FoundFace]:
+        """Find the one face in view, if any."""
         if frame["seed"] is None:
             return []
         return [faces.FoundFace(box=(0.0, 0.0, 120.0, 120.0), landmarks=faces._TEMPLATE.copy(), score=0.9)]
 
     def faceprint(self, frame: Any, face: faces.FoundFace) -> np.ndarray:
+        """Return the faceprint of whoever is in view."""
         return _unit(frame["seed"])
 
 

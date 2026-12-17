@@ -1,11 +1,12 @@
 """The built-in voice server, driven by the same realtime client the app uses."""
 
 import io
+import os
 import json
 import wave
+import base64
 import socket
 import asyncio
-import base64
 from typing import Any
 from pathlib import Path
 
@@ -31,10 +32,12 @@ class FakeServers:
     """Speech recognition, AI model and voice servers, as httpx sees them."""
 
     def __init__(self, replies: list[dict[str, Any]]) -> None:
+        """Answer the AI model requests with *replies*, in order."""
         self.replies = replies
         self.requests: list[tuple[str, Any]] = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
+        """Play the server the request is for."""
         path = request.url.path
         if path.endswith("/audio/transcriptions"):
             self.requests.append(("stt", request.headers.get("authorization")))
@@ -77,10 +80,11 @@ class LoudVAD:
     """Speech is anything louder than a whisper (the real one is Silero)."""
 
     def process(self, audio: Any, rate: int) -> bool:
+        """Return whether this chunk is speech."""
         return bool(np.abs(audio).mean() > 500)
 
     def reset(self) -> None:
-        pass
+        """Nothing to reset."""
 
 
 def _free_port() -> int:
@@ -190,14 +194,20 @@ async def test_tool_calls_round_trip() -> None:
             }
         )
         await session.handle(
-            {"type": "conversation.item.create", "item": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Be happy"}]}}
+            {
+                "type": "conversation.item.create",
+                "item": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Be happy"}]},
+            }
         )
         await session.handle({"type": "response.create"})
         await session._response_task
         call = next(e for e in sent if e["type"] == "response.function_call_arguments.done")
         assert call["name"] == "play_emotion" and call["call_id"] == "call_0"
         await session.handle(
-            {"type": "conversation.item.create", "item": {"type": "function_call_output", "call_id": "call_0", "output": '{"ok": true}'}}
+            {
+                "type": "conversation.item.create",
+                "item": {"type": "function_call_output", "call_id": "call_0", "output": '{"ok": true}'},
+            }
         )
         await session.handle({"type": "response.create"})
         await session._response_task
@@ -240,7 +250,8 @@ def test_settings_keep_keys_private(tmp_path: Path) -> None:
     s = vb.update_bridge_settings(tmp_path, {"enabled": True, "llm_url": "http://ai.example/v1", "llm_key": "secret"})
     assert s.llm_key == "secret"
     path = tmp_path / vb.SETTINGS_FILENAME
-    assert (path.stat().st_mode & 0o777) == 0o600
+    if os.name == "posix":  # Windows has no owner-only file mode
+        assert (path.stat().st_mode & 0o777) == 0o600
     public = vb.read_bridge_settings(tmp_path).public()
     assert "llm_key" not in public and public["keys_set"]["llm_key"] is True
     # Leaving a key out keeps it; the port is kept within range.
