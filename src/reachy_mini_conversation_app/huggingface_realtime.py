@@ -722,6 +722,42 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
 
     # ── NFC / RFID event injection methods ───────────────────────────────────
 
+    def _start_faces(self) -> None:
+        """Start face recognition for this session, when it is on and the camera may be used."""
+        from reachy_mini_conversation_app import faces
+
+        self._face_watcher: faces.FaceWatcher | None = getattr(self, "_face_watcher", None)
+        if self._face_watcher is not None or not config.FACES_ENABLED:
+            return
+        if not self.deps.camera_enabled:
+            logger.info("Face recognition is on but the camera is off: not watching")
+            return
+        folder = faces.models_dir(self.instance_path)
+        store = faces.get_store(self.instance_path)
+        if folder is None or store is None or not faces.models_ready(self.instance_path):
+            logger.warning("Face recognition is on but its models aren't on the robot (Studio copies them)")
+            return
+        loop = asyncio.get_running_loop()
+
+        def notify(text: str) -> None:
+            # From the watcher's thread: queue the event on the conversation's loop.
+            asyncio.run_coroutine_threadsafe(self._inject_system_event(text), loop)
+
+        watcher = faces.FaceWatcher(
+            lambda: faces.FaceEngine(folder), store, self.deps.reachy_mini.media.get_frame, notify
+        )
+        self._face_watcher = watcher
+        self.deps.faces = watcher
+        watcher.start()
+
+    def _stop_faces(self) -> None:
+        """Stop face recognition with the session."""
+        watcher = getattr(self, "_face_watcher", None)
+        if watcher is not None:
+            watcher.stop()
+        self._face_watcher = None
+        self.deps.faces = None
+
     async def _inject_system_event(self, text: str, response: dict[str, Any] | None = None) -> None:
         """Tell the model about an NFC event and ask it to respond."""
         if not self.connection:
@@ -1316,6 +1352,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                 pass
 
             response_sender_task: asyncio.Task[None] | None = None
+            self._start_faces()
             try:
                 # Start the background tool manager
                 self.tool_manager.start_up(tool_callbacks=[self._handle_tool_result])
@@ -1582,6 +1619,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                                 AdditionalOutputs({"role": "assistant", "content": f"[error] {msg}"})
                             )
             finally:
+                self._stop_faces()
                 self.connection = None
                 self._reset_listening()
                 self._active_response_id = None

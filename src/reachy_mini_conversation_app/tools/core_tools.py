@@ -50,6 +50,8 @@ class ToolDependencies:
     blank_tag_present: bool = False  # True while a blank NFC tag is on the reader
     pending_nfc_write: "dict[str, str] | None" = None  # {"code", "personality"} waiting for a blank tag
     recently_written_codes: "set[str]" = field(default_factory=set)  # written but not yet welcomed
+    # Face recognition (faces.FaceWatcher), while it runs
+    faces: Any | None = None
 
 
 class ToolSpec(TypedDict):
@@ -96,7 +98,7 @@ class Tool(abc.ABC):
 
 
 ALL_TOOLS: Dict[str, Tool] = {}
-_TOOLS_SIGNATURE: tuple[str, str, str | None, bool, str | None, bool] | None = None
+_TOOLS_SIGNATURE: tuple[str, str, str | None, bool, str | None, bool, bool] | None = None
 _TOOLS_INSTANCE_PATH: str | Path | None = None
 _LOADED_TOOL_CLASS_CACHE: Dict[tuple[str, str], List[type[Tool]]] = {}
 _REMOTE_TOOL_RETRY_DELAY_S = 0.25
@@ -309,7 +311,7 @@ def _build_tool_registry(
 
 def _tool_registry_signature(
     instance_path: str | Path | None,
-) -> tuple[str, str, str | None, bool, str | None, bool]:
+) -> tuple[str, str, str | None, bool, str | None, bool, bool]:
     """Return the runtime inputs that determine the active tool registry."""
     return (
         config.REACHY_MINI_CUSTOM_PROFILE or "default",
@@ -318,6 +320,7 @@ def _tool_registry_signature(
         bool(config.AUTOLOAD_EXTERNAL_TOOLS),
         _normalize_signature_path(instance_path),
         _ACCESSORY_PERSONALITY_TOOL_AVAILABLE,
+        bool(getattr(config, "FACES_ENABLED", False)),
     )
 
 

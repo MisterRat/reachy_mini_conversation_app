@@ -43,6 +43,7 @@ WEATHER_URL_ENV = "REACHY_MINI_WEATHER_URL"
 WEATHER_LOCATION_ENV = "REACHY_MINI_WEATHER_LOCATION"
 LOCAL_SEARCH_TOOL = "local_web_search"
 LOCAL_WEATHER_TOOL = "local_weather"
+FACE_TOOLS = ("remember_person", "update_person", "forget_person")
 TOKEN_COOKIE = "reachy_token"
 TOKEN_QUERY = "token"
 POLLEN_SPACE_ALIAS_PREFIX = "pollen_robotics_"
@@ -85,6 +86,10 @@ def offered_local_tools(listed: list[str], explicit_toolset: bool) -> list[str]:
         wanted.append(LOCAL_SEARCH_TOOL)
     if os.environ.get(WEATHER_URL_ENV, "").strip() and os.environ.get(WEATHER_LOCATION_ENV, "").strip():
         wanted.append(LOCAL_WEATHER_TOOL)
+    from reachy_mini_conversation_app.config import config
+
+    if getattr(config, "FACES_ENABLED", False):
+        wanted.extend(FACE_TOOLS)
     return [name for name in wanted if name not in listed]
 
 

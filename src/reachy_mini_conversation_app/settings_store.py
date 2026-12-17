@@ -48,6 +48,7 @@ class AppSettings:
     gestures_enabled: bool | None = None
     gestures_level: str | None = None
     voice_speed: float | None = None
+    faces_enabled: bool | None = None
 
 
 def _settings_path(instance_path: str | Path | None) -> Path | None:
@@ -111,6 +112,7 @@ def _read_unlocked(path: Path | None) -> AppSettings:
         gestures_enabled=_flag(payload, "gestures_enabled"),
         gestures_level=normalize_gestures_level(payload.get("gestures_level")),
         voice_speed=normalize_voice_speed(payload.get("voice_speed")),
+        faces_enabled=_flag(payload, "faces_enabled"),
     )
 
 
@@ -165,6 +167,8 @@ def apply_settings_to_runtime(settings: AppSettings) -> None:
         config.GESTURES_LEVEL = settings.gestures_level
     if settings.voice_speed is not None:
         config.VOICE_SPEED = settings.voice_speed
+    if settings.faces_enabled is not None:
+        config.FACES_ENABLED = settings.faces_enabled
 
 
 def load_settings_into_runtime(instance_path: str | Path | None) -> AppSettings:

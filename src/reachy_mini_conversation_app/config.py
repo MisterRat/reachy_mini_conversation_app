@@ -378,6 +378,8 @@ class Config:
     MEMORY_ENABLED = _env_flag(MEMORY_ENABLED_ENV, default=True)
     # How fast the voice server speaks: 0.5 (slow) to 2.0 (fast); sent as the realtime session's speed.
     VOICE_SPEED = 1.0
+    # Face recognition (faces.py): off until switched on.
+    FACES_ENABLED = False
     CAMERA_ENABLED = _env_flag(CAMERA_ENABLED_ENV, default=True)
     LOCAL_VAD_ENABLED = _env_flag("LOCAL_VAD_ENABLED", default=True)
     LOCAL_BARGE_IN_ENABLED = _env_flag("LOCAL_BARGE_IN_ENABLED", default=True)
@@ -504,6 +506,7 @@ def refresh_runtime_config_from_env() -> None:
     config.GESTURES_ENABLED = _env_flag("GESTURES_ENABLED", default=True)
     config.GESTURES_LEVEL = _env_gestures_level()
     config.VOICE_SPEED = 1.0
+    config.FACES_ENABLED = False
 
 
 # Files the app writes into its instance directory, migrated once when the
