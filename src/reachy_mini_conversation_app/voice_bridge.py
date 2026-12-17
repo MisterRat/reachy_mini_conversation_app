@@ -238,19 +238,22 @@ class Backends:
         """Use *settings*; *client* is for tests."""
         self.settings = settings
         self.client = client or httpx.AsyncClient(timeout=HTTP_TIMEOUT, follow_redirects=True)
+        self._refused_voices: set[str] = set()
 
     @staticmethod
     def _headers(key: str) -> dict[str, str]:
         return {"Authorization": f"Bearer {key}"} if key else {}
 
-    async def transcribe(self, pcm: NDArray[np.int16], language: str | None) -> str:
-        """Speech to text."""
+    async def transcribe(self, pcm: NDArray[np.int16], language: str | None, hint: str = "") -> str:
+        """Speech to text; *hint* (e.g. the robot's name) helps the recogniser spell it."""
         url, key = self.settings.endpoint("stt")
         if not url:
             raise BridgeError("No speech recognition server is set up.")
         data = {"model": self.settings.stt_model or "whisper-1"}
         if language and language != "auto":
             data["language"] = language
+        if hint:
+            data["prompt"] = hint
         r = await self.client.post(
             f"{url}/audio/transcriptions",
             headers=self._headers(key),
@@ -264,10 +267,13 @@ class Backends:
             return r.text.strip()
 
     async def speak(self, text: str, voice: str, speed: float) -> NDArray[np.int16]:
-        """Text to 16 kHz speech."""
+        """Text to 16 kHz speech. A voice the server refuses gives way to the bridge's own voice."""
         url, key = self.settings.endpoint("tts")
         if not url:
             raise BridgeError("No voice server is set up.")
+        fallback = self.settings.tts_voice or "af_heart"
+        if voice in self._refused_voices:
+            voice = fallback
         payload: dict[str, Any] = {
             "model": self.settings.tts_model or "kokoro",
             "input": text,
@@ -277,6 +283,12 @@ class Backends:
         if abs(speed - 1.0) >= 0.01:
             payload["speed"] = speed
         r = await self.client.post(f"{url}/audio/speech", headers=self._headers(key), json=payload)
+        if r.status_code in (400, 404, 422) and voice != fallback and "voice" in r.text.lower():
+            # A personality's stock voice name ("Aiden") the user's voice server doesn't have.
+            logger.warning("The voice server has no voice %r; using %r instead", voice, fallback)
+            self._refused_voices.add(voice)
+            payload["voice"] = fallback
+            r = await self.client.post(f"{url}/audio/speech", headers=self._headers(key), json=payload)
         _raise_for(r, "The voice server")
         return wav_to_pcm16k(r.content)
 
@@ -534,7 +546,7 @@ class Session:
         while True:
             item_id, audio = await self._turns.get()
             try:
-                text = await self.backends.transcribe(audio, self.language)
+                text = await self.backends.transcribe(audio, self.language, _name_hint())
             except Exception as exc:  # noqa: BLE001 - reported to the app, the conversation goes on
                 logger.warning("Speech recognition failed: %s", exc)
                 await self.error(f"Speech recognition failed: {exc}")
@@ -785,6 +797,16 @@ class Session:
                     {"role": "tool", "tool_call_id": item.get("call_id"), "content": str(item.get("output") or "")}
                 )
         return _drop_unanswered_tool_calls(messages)
+
+
+def _name_hint() -> str:
+    """Return the robot's name, so speech recognition spells it right (name mode listens for it)."""
+    try:
+        from reachy_mini_conversation_app.name_mode import settings_from_env
+
+        return f"{settings_from_env().name}."
+    except Exception:  # noqa: BLE001 - only a hint
+        return ""
 
 
 def _has_image(item: dict[str, Any]) -> bool:

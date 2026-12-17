@@ -264,3 +264,40 @@ def test_text_for_the_voice() -> None:
     assert vb.speakable("**Howdy** [cheerful] partner! 🤠") == "Howdy partner!"
     parts, rest = vb.split_sentences("Well, hello there friend. How are you doing tod", final=False)
     assert parts == ["Well, hello there friend."] and rest == "How are you doing tod"
+
+
+@pytest.mark.asyncio
+async def test_a_voice_the_server_lacks_gives_way_to_the_chosen_voice() -> None:
+    """A personality's stock voice ("Aiden") that the voice server doesn't have falls back, once and for all."""
+    asked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        voice = json.loads(request.content)["voice"]
+        asked.append(voice)
+        if voice == "Aiden":
+            return httpx.Response(
+                400, json={"detail": {"error": "validation_error", "message": "Voice 'Aiden' not found."}}
+            )
+        return httpx.Response(200, content=_wav(24000, 0.2))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        backends = vb.Backends(_settings(), client)
+        assert (await backends.speak("Howdy.", "Aiden", 1.0)).size > 0
+        assert (await backends.speak("Again.", "Aiden", 1.0)).size > 0
+    assert asked == ["Aiden", "am_fenrir", "am_fenrir"]
+
+
+@pytest.mark.asyncio
+async def test_speech_recognition_gets_the_name_as_a_spelling_hint(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The robot's name goes to speech recognition as a prompt, so it is spelled right."""
+    monkeypatch.setenv("REACHY_MINI_NAME", "Gemma")
+    sent: list[bytes] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request.content)
+        return httpx.Response(200, json={"text": "Gemma, hi"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        backends = vb.Backends(_settings(), client)
+        assert await backends.transcribe(np.zeros(16000, dtype=np.int16), None, vb._name_hint()) == "Gemma, hi"
+    assert b'name="prompt"' in sent[0] and b"Gemma." in sent[0]

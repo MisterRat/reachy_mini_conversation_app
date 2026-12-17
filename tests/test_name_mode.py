@@ -215,3 +215,11 @@ def test_mode_off_leaves_pollens_session_config() -> None:
     turn_detection = handler._get_session_config([])["audio"]["input"]["turn_detection"]
 
     assert turn_detection == {"type": "server_vad", "interrupt_response": True}
+
+
+def test_a_name_heard_without_its_final_a() -> None:
+    """Accept "Gem" for "Gemma", as speech recognition often writes it, but not just any word."""
+    assert name_heard("Gem, what are you doing?", "Gemma")
+    assert name_heard("hey gemma", "Gemma")
+    assert not name_heard("good morning", "Gemma")
+    assert not name_heard("lunar eclipse", "Luna")
