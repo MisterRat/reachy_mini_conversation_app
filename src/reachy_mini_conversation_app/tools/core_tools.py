@@ -15,6 +15,7 @@ from dataclasses import field, dataclass
 from reachy_mini import ReachyMini
 from reachy_mini_conversation_app.config import config, list_tool_module_names
 from reachy_mini_conversation_app.mcp_client import McpToolTimeoutError, McpToolInvocationError
+from reachy_mini_conversation_app.local_first import tool_allowed, offered_local_tools
 from reachy_mini_conversation_app.tool_spaces import build_remote_client, read_installed_tool_spaces
 from reachy_mini_conversation_app.profile_store import DEFAULT_PROFILE_NAME
 from reachy_mini_conversation_app.profile_toolsets import read_profile_tool_names, read_profile_tool_override
@@ -342,6 +343,7 @@ def _read_profile_tool_names(instance_path: str | Path | None) -> list[str]:
     elif ACCESSORY_PERSONALITY_TOOL_NAME in tool_names:
         # No reader: the tool cannot run, so never offer it even if a profile lists it.
         tool_names.remove(ACCESSORY_PERSONALITY_TOOL_NAME)
+    tool_names.extend(offered_local_tools(tool_names, read_profile_tool_override(profile, instance_path) is not None))
 
     if config.AUTOLOAD_EXTERNAL_TOOLS:
         discovered_external_tools = list_tool_module_names(config.TOOLS_DIRECTORY)
@@ -466,7 +468,7 @@ def initialize_tools(instance_path: str | Path | None = None, *, force: bool = F
         if _TOOLS_SIGNATURE is not None:
             logger.info("Reloading tool registry for active profile/configuration change.")
 
-        tool_names = _read_profile_tool_names(effective_instance_path)
+        tool_names = [name for name in _read_profile_tool_names(effective_instance_path) if tool_allowed(name)]
         remote_tools = _resolve_remote_tools(tool_names, effective_instance_path)
         remote_tool_names = {tool.name for tool in remote_tools}
         loaded_tool_classes = _load_enabled_tools(tool_names, remote_tool_names)
