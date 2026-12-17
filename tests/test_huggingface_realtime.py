@@ -496,7 +496,8 @@ async def test_parallel_tool_calls_trigger_single_response(monkeypatch: Any) -> 
 
 
 def test_handler_ignores_unsupported_hf_profile_voice(monkeypatch: Any) -> None:
-    """Unsupported profile voices should not be sent to the Hugging Face backend."""
+    """Unsupported profile voices should not be sent to Pollen's hosted backend."""
+    monkeypatch.setattr(config, "HF_REALTIME_CONNECTION_MODE", "deployed")
     monkeypatch.setattr(hf_mod, "get_session_voice", lambda default=HF_DEFAULT_VOICE: "cedar")
 
     handler = HuggingFaceRealtimeHandler(ToolDependencies(reachy_mini=MagicMock(), movement_manager=MagicMock()))
@@ -504,6 +505,18 @@ def test_handler_ignores_unsupported_hf_profile_voice(monkeypatch: Any) -> None:
     assert handler.get_current_voice() == HF_DEFAULT_VOICE
     session = handler._get_session_config([])
     assert session["audio"]["output"]["voice"] == HF_DEFAULT_VOICE
+
+
+@pytest.mark.parametrize("voice", ["af_bella", "af_bella(.1)+zf_xiaoni(.9)"])
+def test_own_voice_server_gets_any_voice_as_written(monkeypatch: Any, voice: str) -> None:
+    """On your own voice server, voices outside Pollen's list (and Kokoro mixes) pass through."""
+    monkeypatch.setattr(config, "HF_REALTIME_CONNECTION_MODE", "local")
+    monkeypatch.setattr(hf_mod, "get_session_voice", lambda default=HF_DEFAULT_VOICE: voice)
+
+    handler = HuggingFaceRealtimeHandler(ToolDependencies(reachy_mini=MagicMock(), movement_manager=MagicMock()))
+
+    assert handler.get_current_voice() == voice
+    assert handler._get_session_config([])["audio"]["output"]["voice"] == voice
 
 
 def test_handler_normalizes_hf_voice_case(monkeypatch: Any) -> None:

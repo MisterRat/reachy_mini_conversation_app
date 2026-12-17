@@ -512,6 +512,14 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
         normalized_voice = voice_by_lowercase.get(voice_value.lower())
         if normalized_voice is not None:
             return normalized_voice
+        # Your own voice server knows its own voices (and mixes, e.g. Kokoro's
+        # "af_bella(.1)+zf_xiaoni(.9)"): pass them on as written.
+        try:
+            own_server = get_hf_connection_selection().mode == HF_LOCAL_CONNECTION_MODE
+        except RuntimeError:
+            own_server = False
+        if own_server:
+            return voice_value
 
         if voice:
             logger.warning(
