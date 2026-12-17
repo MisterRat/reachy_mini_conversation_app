@@ -33,6 +33,7 @@ from reachy_mini_conversation_app.config import (
     set_custom_profile,
     get_available_voices,
     get_hf_direct_ws_url,
+    normalize_voice_speed,
     build_hf_direct_ws_url,
     has_hf_realtime_target,
     parse_hf_direct_target,
@@ -42,6 +43,7 @@ from reachy_mini_conversation_app.config import (
 )
 from reachy_mini_conversation_app.prompts import get_session_voice, get_session_language, get_session_instructions
 from reachy_mini_conversation_app.streaming import AdditionalOutputs, audio_to_float32
+from reachy_mini_conversation_app.local_first import protect_settings_app
 from reachy_mini_conversation_app.rfid_routes import RfidController, register_rfid_methods
 from reachy_mini_conversation_app.memory_routes import register_memory_methods
 from reachy_mini_conversation_app.profile_store import canonical_profile_name
@@ -638,6 +640,7 @@ class LocalStream:
         if self._settings_app is None:
             return
         settings_app = self._settings_app
+        protect_settings_app(settings_app)
 
         static_dir = Path(__file__).parent / "static"
         index_file = static_dir / "index.html"
@@ -675,6 +678,7 @@ class LocalStream:
                 # What the mobile client would otherwise need four more calls for.
                 "personality": config.REACHY_MINI_CUSTOM_PROFILE,
                 "voice": self.get_current_voice(),
+                "voice_speed": config.VOICE_SPEED,
                 "language": get_session_language(),
                 "memory_enabled": config.MEMORY_ENABLED,
                 "local_vad_enabled": config.LOCAL_VAD_ENABLED,
@@ -815,7 +819,20 @@ class LocalStream:
             self._set_gestures_level(level)
             return {"level": config.GESTURES_LEVEL}
 
+        async def _rpc_voice_set_speed(params: dict[str, object]) -> dict[str, object]:
+            speed = normalize_voice_speed(params.get("speed"))
+            if speed is None:
+                raise JsonRpcError("speed must be a number (0.5 to 2)", reason="invalid_params", code=-32602)
+            self._save_settings(AppSettings(voice_speed=speed))
+            try:
+                status = await self._run_on_stream_loop(self.handler.change_speed(speed))
+            except Exception as exc:  # noqa: BLE001 - saved either way; the next session uses it
+                logger.warning("Voice speed saved but not applied live: %s", exc)
+                status = "Saved. The new speed starts with the next conversation."
+            return {"speed": config.VOICE_SPEED, "status": status}
+
         rpc.register("speech.config", _rpc_speech_config)
+        rpc.register("voice.set_speed", _rpc_voice_set_speed)
         rpc.register("gestures.set_enabled", _rpc_gestures_set_enabled)
         rpc.register("gestures.set_level", _rpc_gestures_set_level)
         rpc.mount(settings_app)
