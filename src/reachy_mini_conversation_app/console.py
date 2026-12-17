@@ -12,6 +12,7 @@ import threading
 from typing import TYPE_CHECKING, Any, List, TypeVar, Optional, cast
 from pathlib import Path
 from collections import deque
+from dataclasses import fields as dataclass_fields
 from collections.abc import Mapping, Callable, Coroutine
 
 import numpy as np
@@ -45,6 +46,13 @@ from reachy_mini_conversation_app.prompts import get_session_voice, get_session_
 from reachy_mini_conversation_app.streaming import AdditionalOutputs, audio_to_float32
 from reachy_mini_conversation_app.local_first import protect_settings_app
 from reachy_mini_conversation_app.rfid_routes import RfidController, register_rfid_methods
+from reachy_mini_conversation_app.voice_bridge import (
+    BridgeSettings,
+    apply_bridge,
+    bridge_status,
+    read_bridge_settings,
+    update_bridge_settings,
+)
 from reachy_mini_conversation_app.memory_routes import register_memory_methods
 from reachy_mini_conversation_app.profile_store import canonical_profile_name
 from reachy_mini_conversation_app.vision_routes import register_vision_methods
@@ -831,7 +839,29 @@ class LocalStream:
                 status = "Saved. The new speed starts with the next conversation."
             return {"speed": config.VOICE_SPEED, "status": status}
 
+        async def _rpc_bridge_get(_params: dict[str, object]) -> dict[str, object]:
+            return {**read_bridge_settings(self._instance_path).public(), **bridge_status()}
+
+        async def _rpc_bridge_set(params: dict[str, object]) -> dict[str, object]:
+            """Set up the built-in voice server (voice_bridge.py) and point the conversation at it."""
+            known = {f.name for f in dataclass_fields(BridgeSettings)}
+            changes = {k: v for k, v in params.items() if k in known}
+            settings = update_bridge_settings(self._instance_path, changes)
+            try:
+                url = await asyncio.to_thread(apply_bridge, self._instance_path)
+            except Exception as exc:
+                raise JsonRpcError(str(exc), reason="bridge_failed") from exc
+            if url:
+                message = self._apply_setting_with_restart(
+                    AppSettings(hf_connection_mode=HF_LOCAL_CONNECTION_MODE, hf_ws_url=url), "voice_bridge"
+                )
+            else:
+                message = "The built-in voice server is off."
+            return {**settings.public(), **bridge_status(), "message": message}
+
         rpc.register("speech.config", _rpc_speech_config)
+        rpc.register("bridge.get", _rpc_bridge_get)
+        rpc.register("bridge.set", _rpc_bridge_set)
         rpc.register("voice.set_speed", _rpc_voice_set_speed)
         rpc.register("gestures.set_enabled", _rpc_gestures_set_enabled)
         rpc.register("gestures.set_level", _rpc_gestures_set_level)
