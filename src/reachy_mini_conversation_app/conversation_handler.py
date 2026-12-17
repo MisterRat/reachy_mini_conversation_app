@@ -211,6 +211,10 @@ class ConversationHandler(AsyncStreamHandler, ABC):
         """Change the current voice."""
         ...
 
+    async def change_speed(self, speed: float) -> str:
+        """Apply a new voice speed (already in config.VOICE_SPEED) to a live session, if the backend can."""
+        return "Saved. The new speed starts with the next conversation."
+
     @abstractmethod
     async def say(self, text: str) -> None:
         """Make the robot speak ``text`` now (injected turn; not verbatim TTS).

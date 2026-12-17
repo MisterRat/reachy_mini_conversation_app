@@ -1944,3 +1944,25 @@ async def test_refresh_tools_pushes_the_current_tool_list_to_the_live_session(mo
     session = handler.connection.session.update.await_args.kwargs["session"]
     assert [tool["name"] for tool in session["tools"]] == ["create_accessory_personality"]
     assert "instructions" not in session
+
+
+@pytest.mark.asyncio
+async def test_voice_speed_goes_to_the_session(monkeypatch: Any) -> None:
+    """The session asks the voice server for the chosen speed, and a change is sent live."""
+    captured: dict[str, Any] = {}
+
+    class FakeSession:
+        async def update(self, **kwargs: Any) -> None:
+            captured.update(kwargs)
+
+    class FakeConnection:
+        session = FakeSession()
+
+    monkeypatch.setattr(config, "VOICE_SPEED", 1.25)
+    handler = HuggingFaceRealtimeHandler(ToolDependencies(reachy_mini=MagicMock(), movement_manager=MagicMock()))
+    assert handler._get_session_config([])["audio"]["output"]["speed"] == 1.25
+    handler.connection = FakeConnection()
+    monkeypatch.setattr(config, "VOICE_SPEED", 1.0)
+    assert await handler.change_speed(1.0) == "Voice speed 1x."
+    output = captured["session"]["audio"]["output"]
+    assert output["speed"] == 1.0 and output["voice"] == handler.get_current_voice()
