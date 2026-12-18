@@ -243,6 +243,7 @@ class Backends:
         self.settings = settings
         self.client = client or httpx.AsyncClient(timeout=HTTP_TIMEOUT, follow_redirects=True)
         self._refused_voices: set[str] = set()
+        self._thinking_unsupported = False
 
     @staticmethod
     def _headers(key: str) -> dict[str, str]:
@@ -305,10 +306,21 @@ class Backends:
         if tools:
             body["tools"] = tools
             body["tool_choice"] = "auto"
+        if not self._thinking_unsupported:
+            # A model that thinks before it answers keeps Reachy quiet for seconds (8 s
+            # measured): a spoken conversation answers straight away.
+            body["chat_template_kwargs"] = {"enable_thinking": False}
         calls: dict[int, dict[str, Any]] = {}
         async with self.client.stream("POST", f"{url}/chat/completions", headers=self._headers(key), json=body) as r:
             if r.status_code >= 400:
-                await r.aread()
+                text = (await r.aread()).decode("utf-8", "replace")
+                if "chat_template_kwargs" in body and r.status_code in (400, 422) and "chat_template" in text:
+                    # A server that refuses the setting: ask again without it, and stop sending it.
+                    logger.info("The AI server doesn't take chat_template_kwargs; not sending it again")
+                    self._thinking_unsupported = True
+                    async for piece in self.chat(messages, tools):
+                        yield piece
+                    return
                 _raise_for(r, "The AI model")
             if "text/event-stream" not in r.headers.get("content-type", ""):
                 # A server that ignores "stream" and answers in one piece.
