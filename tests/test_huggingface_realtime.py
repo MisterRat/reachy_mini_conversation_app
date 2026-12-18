@@ -152,6 +152,18 @@ async def test_receive_sends_audio_before_local_vad() -> None:
 
 
 @pytest.mark.asyncio
+async def test_no_second_speech_detector_through_the_voice_bridge() -> None:
+    """The built-in bridge detects speech itself: the app doesn't run Silero on the same audio again."""
+    handler = HuggingFaceRealtimeHandler(ToolDependencies(reachy_mini=MagicMock(), movement_manager=MagicMock()))
+    handler.connection = AsyncMock()
+    handler._local_vad = MagicMock()
+    handler._via_bridge = True
+    await handler.receive((16000, np.zeros(512, dtype=np.int16)))
+    handler.connection.input_audio_buffer.append.assert_awaited_once()
+    handler._local_vad.process.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_stuck_audio_send_drops_the_dead_connection(monkeypatch: pytest.MonkeyPatch) -> None:
     """A send that cannot drain aborts the socket instead of hanging the mic loop."""
     monkeypatch.setattr(hf_mod, "AUDIO_SEND_TIMEOUT_S", 0.01)
@@ -496,7 +508,8 @@ async def test_parallel_tool_calls_trigger_single_response(monkeypatch: Any) -> 
 
 
 def test_handler_ignores_unsupported_hf_profile_voice(monkeypatch: Any) -> None:
-    """Unsupported profile voices should not be sent to the Hugging Face backend."""
+    """Unsupported profile voices should not be sent to Pollen's hosted backend."""
+    monkeypatch.setattr(config, "HF_REALTIME_CONNECTION_MODE", "deployed")
     monkeypatch.setattr(hf_mod, "get_session_voice", lambda default=HF_DEFAULT_VOICE: "cedar")
 
     handler = HuggingFaceRealtimeHandler(ToolDependencies(reachy_mini=MagicMock(), movement_manager=MagicMock()))
@@ -504,6 +517,18 @@ def test_handler_ignores_unsupported_hf_profile_voice(monkeypatch: Any) -> None:
     assert handler.get_current_voice() == HF_DEFAULT_VOICE
     session = handler._get_session_config([])
     assert session["audio"]["output"]["voice"] == HF_DEFAULT_VOICE
+
+
+@pytest.mark.parametrize("voice", ["af_bella", "af_bella(.1)+zf_xiaoni(.9)"])
+def test_own_voice_server_gets_any_voice_as_written(monkeypatch: Any, voice: str) -> None:
+    """On your own voice server, voices outside Pollen's list (and Kokoro mixes) pass through."""
+    monkeypatch.setattr(config, "HF_REALTIME_CONNECTION_MODE", "local")
+    monkeypatch.setattr(hf_mod, "get_session_voice", lambda default=HF_DEFAULT_VOICE: voice)
+
+    handler = HuggingFaceRealtimeHandler(ToolDependencies(reachy_mini=MagicMock(), movement_manager=MagicMock()))
+
+    assert handler.get_current_voice() == voice
+    assert handler._get_session_config([])["audio"]["output"]["voice"] == voice
 
 
 def test_handler_normalizes_hf_voice_case(monkeypatch: Any) -> None:
@@ -1931,3 +1956,25 @@ async def test_refresh_tools_pushes_the_current_tool_list_to_the_live_session(mo
     session = handler.connection.session.update.await_args.kwargs["session"]
     assert [tool["name"] for tool in session["tools"]] == ["create_accessory_personality"]
     assert "instructions" not in session
+
+
+@pytest.mark.asyncio
+async def test_voice_speed_goes_to_the_session(monkeypatch: Any) -> None:
+    """The session asks the voice server for the chosen speed, and a change is sent live."""
+    captured: dict[str, Any] = {}
+
+    class FakeSession:
+        async def update(self, **kwargs: Any) -> None:
+            captured.update(kwargs)
+
+    class FakeConnection:
+        session = FakeSession()
+
+    monkeypatch.setattr(config, "VOICE_SPEED", 1.25)
+    handler = HuggingFaceRealtimeHandler(ToolDependencies(reachy_mini=MagicMock(), movement_manager=MagicMock()))
+    assert handler._get_session_config([])["audio"]["output"]["speed"] == 1.25
+    handler.connection = FakeConnection()
+    monkeypatch.setattr(config, "VOICE_SPEED", 1.0)
+    assert await handler.change_speed(1.0) == "Voice speed 1x."
+    output = captured["session"]["audio"]["output"]
+    assert output["speed"] == 1.0 and output["voice"] == handler.get_current_voice()
