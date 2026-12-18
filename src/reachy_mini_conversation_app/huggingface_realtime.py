@@ -1689,7 +1689,9 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
             except Exception as e:
                 logger.debug("Dropping audio frame: connection not ready (%s)", e)
 
-        if self._local_vad is not None:
+        # Through the built-in voice bridge the bridge already runs speech detection on
+        # this audio (and tells us when someone talks): don't run a second detector.
+        if self._local_vad is not None and not getattr(self, "_via_bridge", False):
             if self._local_speech_timeout is not None:
                 self._local_speech_timeout.cancel()
                 self._local_speech_timeout = None

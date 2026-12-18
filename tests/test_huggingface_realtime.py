@@ -152,6 +152,18 @@ async def test_receive_sends_audio_before_local_vad() -> None:
 
 
 @pytest.mark.asyncio
+async def test_no_second_speech_detector_through_the_voice_bridge() -> None:
+    """The built-in bridge detects speech itself: the app doesn't run Silero on the same audio again."""
+    handler = HuggingFaceRealtimeHandler(ToolDependencies(reachy_mini=MagicMock(), movement_manager=MagicMock()))
+    handler.connection = AsyncMock()
+    handler._local_vad = MagicMock()
+    handler._via_bridge = True
+    await handler.receive((16000, np.zeros(512, dtype=np.int16)))
+    handler.connection.input_audio_buffer.append.assert_awaited_once()
+    handler._local_vad.process.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_stuck_audio_send_drops_the_dead_connection(monkeypatch: pytest.MonkeyPatch) -> None:
     """A send that cannot drain aborts the socket instead of hanging the mic loop."""
     monkeypatch.setattr(hf_mod, "AUDIO_SEND_TIMEOUT_S", 0.01)
