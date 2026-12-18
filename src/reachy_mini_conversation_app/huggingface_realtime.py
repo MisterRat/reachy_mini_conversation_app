@@ -1387,7 +1387,10 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                         elif self._name_gate.may_interrupt():
                             # The server doesn't cancel by itself in name mode.
                             await self._interrupt_playback(cancel_response_id=self._active_response_id)
-                        self._set_listening(server=True)
+                        if not self._name_gate.enabled or self._name_gate.engaged():
+                            # In name mode, talk around Reachy (or the TV) isn't for it until it hears its
+                            # name: it doesn't stop and "listen" to every voice, which jerks it about.
+                            self._set_listening(server=True)
                         logger.debug("User speech started")
 
                     if event.type == "input_audio_buffer.speech_stopped":
@@ -1741,7 +1744,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                 self._local_vad = None
                 self.paced_playback = False
                 local_speech = False
-            self._set_listening(local=local_speech)
+            self._set_listening(local=local_speech and (not self._name_gate.enabled or self._name_gate.engaged()))
             if self.paced_playback and self._local_vad is not None and not self._playback_interrupted:
                 # Only duck: stopping waits for server VAD, so loud background speech cannot drop the turn.
                 self.playback_gain = 0.25 if detect_barge_in and self._local_vad.barge_in_candidate else 1.0

@@ -1,0 +1,108 @@
+"""The robot's idle settings (Studio, Settings, Robots, Idle behaviours), followed by the app too.
+
+The app has idle behaviour of its own: it breathes and sways its antennas between
+replies, and now and then plays a dance or an expression by itself. With the
+local-first robot software those follow the robot's own idle settings, so
+switching idle behaviours off in Studio keeps Reachy still while the
+conversation app runs as well. Pollen's robot software has no such settings
+(no ``/api/idle``): the app then does what Pollen's app does.
+"""
+
+from __future__ import annotations
+import logging
+import threading
+from dataclasses import dataclass
+
+import httpx
+
+
+logger = logging.getLogger(__name__)
+
+IDLE_URL = "http://127.0.0.1:8000/api/idle"
+REFRESH_S = 10.0
+
+
+@dataclass(frozen=True)
+class IdleChoice:
+    """What the app may do by itself while nobody talks to it."""
+
+    enabled: bool = True
+    breathing: bool = True
+    antennas: bool = True
+    moves: bool = True
+    start_after_s: float | None = None  # None: the app's own timing
+
+    @classmethod
+    def from_robot(cls, settings: dict[str, object]) -> "IdleChoice":
+        """Read the robot's idle settings."""
+        after = settings.get("start_after_s")
+        return cls(
+            enabled=bool(settings.get("enabled", False)),
+            breathing=bool(settings.get("breathing", True)),
+            antennas=bool(settings.get("antennas", True)),
+            moves=bool(settings.get("moves", False)),
+            start_after_s=float(after) if isinstance(after, (int, float)) else None,
+        )
+
+    @property
+    def breathes(self) -> bool:
+        """Whether the app's breathing move runs at all."""
+        return self.enabled and (self.breathing or self.antennas)
+
+    @property
+    def plays_moves(self) -> bool:
+        """Whether the app plays a dance or an expression by itself now and then."""
+        return self.enabled and self.moves
+
+
+POLLEN = IdleChoice()  # Pollen's robot software: the app's own idle behaviour, unchanged
+
+
+class RobotIdle:
+    """Keeps the robot's idle settings at hand, read every few seconds in the background."""
+
+    def __init__(self, url: str = IDLE_URL, refresh_s: float = REFRESH_S) -> None:
+        """Start with idle off until the robot answers (a still robot is the safe guess)."""
+        self._url = url
+        self._refresh_s = refresh_s
+        self._choice = IdleChoice(enabled=False)
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    @property
+    def choice(self) -> IdleChoice:
+        """The latest idle settings."""
+        return self._choice
+
+    def refresh(self) -> None:
+        """Read the settings once."""
+        try:
+            r = httpx.get(self._url, timeout=3.0)
+        except httpx.HTTPError as exc:
+            logger.debug("Idle settings not read: %s", exc)
+            return  # keep the last ones
+        if r.status_code == 404:
+            self._choice = POLLEN
+            return
+        try:
+            r.raise_for_status()
+            self._choice = IdleChoice.from_robot(r.json()["settings"])
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            logger.debug("Idle settings unreadable: %s", exc)
+
+    def start(self) -> None:
+        """Keep the settings fresh in the background."""
+        if self._thread is not None:
+            return
+        self._thread = threading.Thread(target=self._run, name="robot-idle", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        """Stop refreshing."""
+        self._stop.set()
+
+    def _run(self) -> None:
+        while True:
+            self.refresh()
+            if self._stop.wait(self._refresh_s):
+                return

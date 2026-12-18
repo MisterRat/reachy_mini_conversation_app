@@ -2,7 +2,7 @@
 
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import pytest
 
@@ -241,3 +241,14 @@ def test_the_follow_up_time_starts_when_the_robot_stops_talking() -> None:
     assert gate.should_answer("is that it?")
     now[0] = 31.0
     assert not gate.should_answer("is that it?")
+
+
+@pytest.mark.asyncio
+async def test_talk_not_for_reachy_doesnt_make_it_listen(monkeypatch: pytest.MonkeyPatch) -> None:
+    """In name mode, a voice nearby (or the TV) doesn't make Reachy stop and "listen"."""
+    handler = _session_handler(monkeypatch, (_FakeEvent("input_audio_buffer.speech_started"),))
+    handler._name_gate = NameGate(NameModeSettings(enabled=True, name="Gemma", follow_up_s=8.0))
+
+    await handler._run_realtime_session()
+
+    assert call(True) not in handler.deps.movement_manager.set_listening.call_args_list
