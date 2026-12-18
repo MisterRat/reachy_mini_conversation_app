@@ -29,7 +29,7 @@ import time
 import logging
 import threading
 from queue import Empty, Queue
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Tuple, Callable
 from collections import deque
 from dataclasses import dataclass
 
@@ -74,6 +74,7 @@ class BreathingMove(Move):  # type: ignore
         interpolation_duration: float = 1.0,
         breathe: bool = True,
         sway_antennas: bool = True,
+        antenna_mode: Callable[[], str] | None = None,
     ):
         """Initialize breathing move.
 
@@ -83,6 +84,8 @@ class BreathingMove(Move):  # type: ignore
             interpolation_duration: Duration of interpolation to neutral (seconds)
             breathe: Whether the head rises and falls gently
             sway_antennas: Whether the antennas sway (else they rest)
+            antenna_mode: Asked every tick: "one" (one antenna at a time, taking turns:
+                listening) or "both" (both together: busy thinking). Default "both".
 
         """
         self.interpolation_start_pose = interpolation_start_pose
@@ -99,6 +102,10 @@ class BreathingMove(Move):  # type: ignore
         # The robot's idle settings can switch the antennas off: they then rest.
         self.antenna_sway_amplitude = np.deg2rad(15) if sway_antennas else 0.0  # 15 degrees
         self.antenna_frequency = 0.5  # Hz (faster antenna sway)
+        self._antenna_mode = antenna_mode
+        # Each antenna's share of the sway, eased so a change of mode never jerks.
+        self._gains = np.array([1.0, 1.0])
+        self._last_t: float | None = None
 
     @property
     def duration(self) -> float:
@@ -137,12 +144,34 @@ class BreathingMove(Move):  # type: ignore
                 antenna_sway = self.antenna_sway_amplitude * np.sin(
                     2 * np.pi * self.antenna_frequency * breathing_time
                 )
-                antennas = np.array([antenna_sway, -antenna_sway], dtype=np.float64)
+                gains = self._antenna_gains(breathing_time)
+                antennas = np.array([antenna_sway * gains[0], -antenna_sway * gains[1]], dtype=np.float64)
             else:
                 antennas = self.neutral_antennas.astype(np.float64)
 
         # Return in official Move interface format: (head_pose, antennas_array, body_yaw)
         return (head_pose, antennas, 0.0)
+
+    def _antenna_gains(self, t: float) -> np.ndarray:
+        mode = self._antenna_mode() if self._antenna_mode is not None else "both"
+        target = _antenna_targets(mode, t, self.antenna_frequency)
+        dt = 0.0 if self._last_t is None else max(0.0, t - self._last_t)
+        self._last_t = t
+        step = min(1.0, dt / ANTENNA_EASE_S)
+        self._gains = self._gains + (target - self._gains) * step
+        return self._gains
+
+
+ANTENNA_EASE_S = 0.6  # how fast an antenna starts or stops swaying
+
+
+def _antenna_targets(mode: str, t: float, frequency: float) -> np.ndarray:
+    """Return how much each antenna should sway: both, or one at a time taking turns."""
+    if mode != "one":
+        return np.array([1.0, 1.0])
+    swing = 1.0 / frequency
+    right_turn = int(t // (2 * swing)) % 2 == 0  # two swings each, then the other one
+    return np.array([1.0, 0.0]) if right_turn else np.array([0.0, 1.0])
 
 
 def _minimum_jerk(progress: float) -> float:
@@ -293,6 +322,9 @@ class MovementManager:
         # Breathing and the antennas follow the robot's idle settings (Studio).
         self.robot_idle = RobotIdle()
         self._last_engaged = self._now()  # someone talked to Reachy, or it moved for a reason
+        # Busy: working on an answer (the AI server, a search...). Both antennas sway
+        # then; while it only listens, one at a time. Plain bool, read by the control loop.
+        self._busy = False
         self.target_frequency = CONTROL_LOOP_FREQUENCY_HZ
         self.target_period = 1.0 / self.target_frequency
 
@@ -379,6 +411,12 @@ class MovementManager:
     def set_head_tracking(self, enabled: bool) -> None:
         """Start or stop following the user's face; thread-safe via the command queue."""
         self._command_queue.put(("set_head_tracking", enabled))
+
+    def set_busy(self, busy: bool) -> None:
+        """Show that Reachy is working on an answer (both antennas sway) or only listening (one)."""
+        self._busy = bool(busy)
+        if busy:
+            self._last_engaged = self._now()
 
     def set_speaking(self, speaking: bool) -> None:
         """Pause head tracking while the assistant speaks, resume it afterwards.
@@ -582,6 +620,7 @@ class MovementManager:
                         interpolation_duration=1.0,
                         breathe=breathe,
                         sway_antennas=True,
+                        antenna_mode=lambda: "both" if self._busy else "one",
                     )
                     self.move_queue.append(breathing_move)
                     logger.debug("Started breathing after %.1fs of inactivity", idle_for)
