@@ -13,13 +13,18 @@ from reachy_mini_conversation_app.moves import BreathingMove
 
 
 def _serve(monkeypatch: pytest.MonkeyPatch, response: httpx.Response | Exception) -> None:
-    def get(*_args: object, **_kwargs: object) -> httpx.Response:
-        if isinstance(response, Exception):
-            raise response
-        response.request = httpx.Request("GET", robot_idle.IDLE_URL)
-        return response
+    import io
+    import json
+    import urllib.error
 
-    monkeypatch.setattr(robot_idle.httpx, "get", get)
+    def urlopen(url: str, timeout: float = 0) -> Any:
+        if isinstance(response, Exception):
+            raise OSError(str(response))
+        if response.status_code >= 400:
+            raise urllib.error.HTTPError(url, response.status_code, "error", {}, None)  # type: ignore[arg-type]
+        return io.BytesIO(json.dumps(response.json()).encode())
+
+    monkeypatch.setattr(robot_idle.urllib.request, "urlopen", urlopen)
 
 
 def test_switched_off_on_the_robot_means_still(monkeypatch: pytest.MonkeyPatch) -> None:

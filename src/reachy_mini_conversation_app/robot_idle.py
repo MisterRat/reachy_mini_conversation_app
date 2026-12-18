@@ -9,11 +9,12 @@ conversation app runs as well. Pollen's robot software has no such settings
 """
 
 from __future__ import annotations
+import json
 import logging
 import threading
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
-
-import httpx
 
 
 logger = logging.getLogger(__name__)
@@ -77,19 +78,22 @@ class RobotIdle:
         return self._choice
 
     def refresh(self) -> None:
-        """Read the settings once."""
+        """Read the settings once (quietly: this runs every few seconds)."""
         try:
-            r = httpx.get(self._url, timeout=3.0)
-        except httpx.HTTPError as exc:
+            with urllib.request.urlopen(self._url, timeout=3.0) as r:  # noqa: S310 - the robot's own API
+                payload = json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                self._choice = POLLEN
+            else:
+                logger.debug("Idle settings not read: %s", exc)
+            return
+        except (OSError, ValueError) as exc:
             logger.debug("Idle settings not read: %s", exc)
             return  # keep the last ones
-        if r.status_code == 404:
-            self._choice = POLLEN
-            return
         try:
-            r.raise_for_status()
-            self._choice = IdleChoice.from_robot(r.json()["settings"])
-        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            self._choice = IdleChoice.from_robot(payload["settings"])
+        except (KeyError, TypeError, ValueError) as exc:
             logger.debug("Idle settings unreadable: %s", exc)
 
     def start(self) -> None:
