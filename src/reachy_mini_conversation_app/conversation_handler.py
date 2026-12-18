@@ -114,6 +114,12 @@ class ConversationHandler(AsyncStreamHandler, ABC):
         """Return whether idle behavior may run now. Backends can add guards."""
         return True
 
+    def _idle_moves_allowed(self) -> bool:
+        """Whether the robot's idle settings let Reachy dance or emote by itself (Studio, Idle behaviours)."""
+        robot_idle = getattr(self.deps.movement_manager, "robot_idle", None)
+        choice = getattr(robot_idle, "choice", None)
+        return bool(getattr(choice, "plays_moves", True))
+
     async def emit(self) -> HandlerOutput:
         """Emit the next queued output, triggering local idle behavior when due."""
         now = time.monotonic()
@@ -124,6 +130,7 @@ class ConversationHandler(AsyncStreamHandler, ABC):
             and idle_behavior_duration > self.IDLE_BEHAVIOR_THRESHOLD_S
             and self._idle_behavior_ready()
             and self.deps.movement_manager.is_idle()
+            and self._idle_moves_allowed()
         ):
             try:
                 await self.send_idle_signal(idle_duration)
