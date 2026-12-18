@@ -15,10 +15,16 @@ from dataclasses import field, dataclass
 from reachy_mini import ReachyMini
 from reachy_mini_conversation_app.config import config, list_tool_module_names
 from reachy_mini_conversation_app.mcp_client import McpToolTimeoutError, McpToolInvocationError
-from reachy_mini_conversation_app.local_first import tool_allowed, offered_local_tools
+from reachy_mini_conversation_app.local_first import (
+    FACE_TOOLS,
+    LOCAL_SEARCH_TOOL,
+    LOCAL_WEATHER_TOOL,
+    tool_allowed,
+    offered_local_tools,
+)
 from reachy_mini_conversation_app.tool_spaces import build_remote_client, read_installed_tool_spaces
 from reachy_mini_conversation_app.profile_store import DEFAULT_PROFILE_NAME
-from reachy_mini_conversation_app.profile_toolsets import read_profile_tool_names, read_profile_tool_override
+from reachy_mini_conversation_app.profile_toolsets import read_profile_tool_names
 from reachy_mini_conversation_app.tools.tool_constants import SystemTool
 
 
@@ -324,6 +330,13 @@ def _tool_registry_signature(
     )
 
 
+def _all_builtin_tools() -> list[str]:
+    """Return every built-in tool's name (not the helpers, not the system tools)."""
+    helpers = {"__init__", "core_tools", "background_tool_manager", "tool_constants"}
+    helpers.update(tool.value for tool in SystemTool)
+    return [name for name in list_tool_module_names(Path(__file__).parent) if name not in helpers]
+
+
 # Registry & specs (dynamic)
 def _read_profile_tool_names(instance_path: str | Path | None) -> list[str]:
     """Read enabled tool names from the active profile's effective toolset."""
@@ -335,18 +348,22 @@ def _read_profile_tool_names(instance_path: str | Path | None) -> list[str]:
         logger.error("Failed to read tools for profile %r: %s", profile, exc)
         raise RuntimeError(f"Failed to read tools for profile {profile!r}") from exc
 
+    # Every personality gets every built-in tool: a personality changes how Reachy
+    # talks, not what it can do. Tools that need something set up (search, weather,
+    # faces, a tag reader) are added below only once it is.
+    tool_names.extend(name for name in _all_builtin_tools() if name not in tool_names)
     tool_names.extend(tool.value for tool in SystemTool if tool.value not in tool_names)
 
-    # Offered by default to every profile while a reader is attached, unless the
-    # profile's tools were set explicitly in the Tool access panel.
     if _ACCESSORY_PERSONALITY_TOOL_AVAILABLE:
-        has_explicit_toolset = read_profile_tool_override(profile, instance_path) is not None
-        if not has_explicit_toolset and ACCESSORY_PERSONALITY_TOOL_NAME not in tool_names:
+        if ACCESSORY_PERSONALITY_TOOL_NAME not in tool_names:
             tool_names.append(ACCESSORY_PERSONALITY_TOOL_NAME)
     elif ACCESSORY_PERSONALITY_TOOL_NAME in tool_names:
         # No reader: the tool cannot run, so never offer it even if a profile lists it.
         tool_names.remove(ACCESSORY_PERSONALITY_TOOL_NAME)
-    tool_names.extend(offered_local_tools(tool_names, read_profile_tool_override(profile, instance_path) is not None))
+    for needs_setup in (LOCAL_SEARCH_TOOL, LOCAL_WEATHER_TOOL, *FACE_TOOLS):
+        if needs_setup in tool_names:
+            tool_names.remove(needs_setup)
+    tool_names.extend(offered_local_tools(tool_names, False))
 
     if config.AUTOLOAD_EXTERNAL_TOOLS:
         discovered_external_tools = list_tool_module_names(config.TOOLS_DIRECTORY)

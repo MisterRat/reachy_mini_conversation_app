@@ -92,11 +92,23 @@ def name_heard(transcript: str, name: str) -> bool:
 class NameGate:
     """Decides which sentences the robot answers, and when someone may cut it off."""
 
-    def __init__(self, settings: NameModeSettings, clock: Callable[[], float] = time.monotonic) -> None:
-        """Start with no conversation going."""
+    def __init__(
+        self,
+        settings: NameModeSettings,
+        clock: Callable[[], float] = time.monotonic,
+        speaking_until: Callable[[], float] | None = None,
+    ) -> None:
+        """Start with no conversation going.
+
+        ``speaking_until`` gives the clock time at which the robot's audio finishes
+        playing: a reply is made well before it has been heard, so the follow-up
+        window starts when the robot stops talking, not when the reply was made.
+        """
         self.settings = settings
         self._clock = clock
+        self._speaking_until = speaking_until
         self._replying = False
+        self._replied = False
         self._follow_up_until = 0.0
 
     @property
@@ -106,7 +118,14 @@ class NameGate:
 
     def engaged(self) -> bool:
         """Return True while the robot is replying or inside the follow-up window after a reply."""
-        return self._replying or self._clock() < self._follow_up_until
+        if self._replying:
+            return True
+        now = self._clock()
+        if now < self._follow_up_until:
+            return True
+        if self._replied and self._speaking_until is not None:
+            return now < self._speaking_until() + self.settings.follow_up_s
+        return False
 
     def should_answer(self, transcript: str) -> bool:
         """Return True when the robot should answer this sentence (always, with the mode off)."""
@@ -131,6 +150,7 @@ class NameGate:
         """Note that a reply finished: the follow-up window starts now."""
         self._replying = False
         if self.enabled:
+            self._replied = True
             self._follow_up_until = self._clock() + self.settings.follow_up_s
 
     def server_vad(self, default: ServerVad) -> ServerVad:
