@@ -1,0 +1,629 @@
+"""Face recognition: Reachy remembers the people it meets.
+
+While Reachy talks on its own and this is switched on, the camera is checked
+about once a second. Faces are found with YuNet and turned into a faceprint
+(128 numbers) with SFace, both small ONNX models from OpenCV's model zoo that
+Studio copies to the robot (models_dir()). No picture is kept: only faceprints,
+the name and what the person told Reachy, in ``faces/people.json`` in the app's
+folder, readable only by the app.
+
+* someone known, not greeted for a while: the conversation is told their name and
+  what Reachy remembers, and Reachy greets them.
+* someone new: Reachy says hello, introduces itself and learns their name and a
+  few basics through small talk; the AI then calls ``remember_person`` (tools/),
+  which saves the faceprints seen of them with what it learned.
+"""
+
+from __future__ import annotations
+import os
+import json
+import math
+import time
+import uuid
+import hashlib
+import logging
+import threading
+from typing import Any
+from pathlib import Path
+from collections import deque
+from dataclasses import field, dataclass
+from collections.abc import Callable
+
+import numpy as np
+from numpy.typing import NDArray
+
+
+logger = logging.getLogger(__name__)
+
+FOLDER = "faces"
+PEOPLE_FILE = "people.json"
+DETECTOR_FILE = "face_detection_yunet_2023mar.onnx"
+RECOGNIZER_FILE = "face_recognition_sface_2021dec.onnx"
+# OpenCV model zoo (github.com/opencv/opencv_zoo): YuNet (MIT) and SFace (Apache-2.0).
+MODEL_SHA256 = {
+    DETECTOR_FILE: "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+    RECOGNIZER_FILE: "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+}
+DETECT_SIZE = 640  # the YuNet model's fixed input
+MATCH_THRESHOLD = 0.363  # SFace cosine similarity for "same person" (OpenCV's value)
+SAME_STRANGER = 0.30  # looser: consecutive frames of one new face
+MIN_FACE_PX = 60  # smaller faces are too far away to recognise well
+MIN_SCORE = 0.75
+MAX_FACEPRINTS = 12
+CHECK_INTERVAL_S = 1.0
+STRANGER_FRAMES = 3  # a new face must be seen this many times in a row
+REGREET_AFTER_S = 30 * 60
+STRANGER_REGREET_S = 5 * 60
+GONE_AFTER_S = 10.0
+
+# ArcFace's 5-point template in the 112x112 aligned face: right eye, left eye, nose, mouth corners.
+_TEMPLATE = np.array(
+    [[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366], [41.5493, 92.3655], [70.7299, 92.2041]],
+    dtype=np.float32,
+)
+
+
+def faces_dir(instance_path: str | Path | None) -> Path | None:
+    """Return the folder holding the models and the people file."""
+    return None if instance_path is None else Path(instance_path) / FOLDER
+
+
+def models_dir(instance_path: str | Path | None) -> Path | None:
+    """Return where Studio puts the two models."""
+    folder = faces_dir(instance_path)
+    return None if folder is None else folder / "models"
+
+
+def models_ready(instance_path: str | Path | None) -> bool:
+    """Whether both models are in place (checked properly when loaded)."""
+    folder = models_dir(instance_path)
+    return folder is not None and all((folder / name).is_file() for name in MODEL_SHA256)
+
+
+# ---------------------------------------------------------------- the models
+
+
+@dataclass(frozen=True)
+class FoundFace:
+    """A face in pixel coordinates: box (x, y, w, h), five landmarks, confidence."""
+
+    box: tuple[float, float, float, float]
+    landmarks: NDArray[np.float32]  # 5 x 2
+    score: float
+
+
+def _resize_nearest(image: NDArray[np.uint8], height: int, width: int) -> NDArray[np.uint8]:
+    rows = np.minimum((np.arange(height) * image.shape[0] / height).astype(np.int64), image.shape[0] - 1)
+    cols = np.minimum((np.arange(width) * image.shape[1] / width).astype(np.int64), image.shape[1] - 1)
+    out: NDArray[np.uint8] = image[rows][:, cols]
+    return out
+
+
+def _nms(boxes: NDArray[np.float32], scores: NDArray[np.float32], threshold: float = 0.3) -> list[int]:
+    x1, y1 = boxes[:, 0], boxes[:, 1]
+    x2, y2 = x1 + boxes[:, 2], y1 + boxes[:, 3]
+    area = boxes[:, 2] * boxes[:, 3]
+    order = scores.argsort()[::-1]
+    keep: list[int] = []
+    while order.size:
+        i = int(order[0])
+        keep.append(i)
+        rest = order[1:]
+        w = np.clip(np.minimum(x2[i], x2[rest]) - np.maximum(x1[i], x1[rest]), 0, None)
+        h = np.clip(np.minimum(y2[i], y2[rest]) - np.maximum(y1[i], y1[rest]), 0, None)
+        inter = w * h
+        order = rest[inter / (area[i] + area[rest] - inter + 1e-6) <= threshold]
+    return keep
+
+
+def similarity_transform(src: NDArray[np.float32], dst: NDArray[np.float32]) -> NDArray[np.float64]:
+    """2x3 matrix mapping *src* points onto *dst* by rotation, uniform scale and shift (Umeyama)."""
+    src, dst = src.astype(np.float64), dst.astype(np.float64)
+    mu_s, mu_d = src.mean(axis=0), dst.mean(axis=0)
+    s0, d0 = src - mu_s, dst - mu_d
+    cov = d0.T @ s0 / len(src)
+    u, sig, vt = np.linalg.svd(cov)
+    d = np.ones(2)
+    if np.linalg.det(u) * np.linalg.det(vt) < 0:
+        d[-1] = -1
+    rot = u @ np.diag(d) @ vt
+    var = (s0**2).sum() / len(src)
+    scale = (sig * d).sum() / var if var > 0 else 1.0
+    m = np.zeros((2, 3))
+    m[:, :2] = scale * rot
+    m[:, 2] = mu_d - scale * rot @ mu_s
+    return m
+
+
+def warp_affine(image: NDArray[np.uint8], m: NDArray[np.float64], size: int) -> NDArray[np.uint8]:
+    """Sample *image* (H x W x 3) into a size x size output through the 2x3 map *m* (bilinear)."""
+    full = np.vstack([m, [0.0, 0.0, 1.0]])
+    inv = np.linalg.inv(full)[:2]
+    ys, xs = np.mgrid[0:size, 0:size].astype(np.float64)
+    sx = inv[0, 0] * xs + inv[0, 1] * ys + inv[0, 2]
+    sy = inv[1, 0] * xs + inv[1, 1] * ys + inv[1, 2]
+    h, w = image.shape[:2]
+    x0 = np.clip(np.floor(sx).astype(np.int64), 0, w - 1)
+    y0 = np.clip(np.floor(sy).astype(np.int64), 0, h - 1)
+    x1, y1 = np.clip(x0 + 1, 0, w - 1), np.clip(y0 + 1, 0, h - 1)
+    fx = np.clip(sx - np.floor(sx), 0, 1)[..., None]
+    fy = np.clip(sy - np.floor(sy), 0, 1)[..., None]
+    img = image.astype(np.float32)
+    top = img[y0, x0] * (1 - fx) + img[y0, x1] * fx
+    bottom = img[y1, x0] * (1 - fx) + img[y1, x1] * fx
+    out = top * (1 - fy) + bottom * fy
+    outside = (sx < 0) | (sy < 0) | (sx > w - 1) | (sy > h - 1)
+    out[outside] = 0
+    result: NDArray[np.uint8] = out.astype(np.uint8)
+    return result
+
+
+class FaceEngine:
+    """YuNet (find faces) and SFace (faceprints) on ONNX Runtime, one CPU thread each."""
+
+    def __init__(self, folder: Path) -> None:
+        """Load both models from *folder*, checking their SHA-256 first."""
+        import onnxruntime as ort
+
+        sessions = {}
+        for name, checksum in MODEL_SHA256.items():
+            path = folder / name
+            data = path.read_bytes()
+            if hashlib.sha256(data).hexdigest() != checksum:
+                raise ValueError(f"{name} isn't the expected model file")
+            options = ort.SessionOptions()
+            options.intra_op_num_threads = 1
+            options.inter_op_num_threads = 1
+            options.log_severity_level = 3
+            sessions[name] = ort.InferenceSession(data, options, providers=["CPUExecutionProvider"])
+        self._detector = sessions[DETECTOR_FILE]
+        self._recognizer = sessions[RECOGNIZER_FILE]
+        self._det_input = self._detector.get_inputs()[0].name
+        self._det_outputs = [o.name for o in self._detector.get_outputs()]
+        self._rec_input = self._recognizer.get_inputs()[0].name
+
+    def detect(self, frame_bgr: NDArray[np.uint8]) -> list[FoundFace]:
+        """Return the faces in a BGR frame, most confident first."""
+        h, w = frame_bgr.shape[:2]
+        scale = DETECT_SIZE / max(h, w)
+        nh, nw = max(1, int(round(h * scale))), max(1, int(round(w * scale)))
+        canvas = np.zeros((DETECT_SIZE, DETECT_SIZE, 3), dtype=np.uint8)
+        canvas[:nh, :nw] = _resize_nearest(frame_bgr, nh, nw)
+        blob = canvas.astype(np.float32).transpose(2, 0, 1)[np.newaxis]
+        out = dict(zip(self._det_outputs, self._detector.run(None, {self._det_input: blob})))
+        boxes, scores, marks = [], [], []
+        for stride in (8, 16, 32):
+            cols = DETECT_SIZE // stride
+            score = np.sqrt(
+                np.clip(out[f"cls_{stride}"][0, :, 0], 0, 1) * np.clip(out[f"obj_{stride}"][0, :, 0], 0, 1)
+            )
+            idx = np.nonzero(score >= MIN_SCORE)[0]
+            if idx.size == 0:
+                continue
+            bbox = out[f"bbox_{stride}"][0][idx]
+            kps = out[f"kps_{stride}"][0][idx]
+            cx = (idx % cols + bbox[:, 0]) * stride
+            cy = (idx // cols + bbox[:, 1]) * stride
+            bw, bh = np.exp(bbox[:, 2]) * stride, np.exp(bbox[:, 3]) * stride
+            boxes.append(np.stack([cx - bw / 2, cy - bh / 2, bw, bh], axis=1))
+            scores.append(score[idx])
+            pts = np.empty((idx.size, 5, 2), dtype=np.float32)
+            for p in range(5):
+                pts[:, p, 0] = (idx % cols + kps[:, 2 * p]) * stride
+                pts[:, p, 1] = (idx // cols + kps[:, 2 * p + 1]) * stride
+            marks.append(pts)
+        if not boxes:
+            return []
+        all_boxes = np.concatenate(boxes).astype(np.float32)
+        all_scores = np.concatenate(scores).astype(np.float32)
+        all_marks = np.concatenate(marks)
+        return [
+            FoundFace(
+                box=(
+                    float(all_boxes[i, 0]) / scale,
+                    float(all_boxes[i, 1]) / scale,
+                    float(all_boxes[i, 2]) / scale,
+                    float(all_boxes[i, 3]) / scale,
+                ),
+                landmarks=(all_marks[i] / scale).astype(np.float32),
+                score=float(all_scores[i]),
+            )
+            for i in _nms(all_boxes, all_scores)
+        ]
+
+    def faceprint(self, frame_bgr: NDArray[np.uint8], face: FoundFace) -> NDArray[np.float32]:
+        """Return the face's faceprint: 128 numbers, length 1."""
+        aligned = warp_affine(frame_bgr, similarity_transform(face.landmarks, _TEMPLATE), 112)
+        blob = aligned[:, :, ::-1].astype(np.float32).transpose(2, 0, 1)[np.newaxis]  # SFace wants RGB, 0-255
+        vec = np.asarray(self._recognizer.run(None, {self._rec_input: blob})[0][0], dtype=np.float32)
+        unit: NDArray[np.float32] = (vec / (np.linalg.norm(vec) + 1e-9)).astype(np.float32)
+        return unit
+
+
+# ---------------------------------------------------------------- the people Reachy knows
+
+
+@dataclass
+class Person:
+    """Someone Reachy has met."""
+
+    id: str
+    name: str
+    details: list[str] = field(default_factory=list)
+    faceprints: list[list[float]] = field(default_factory=list)
+    first_seen: float = 0.0
+    last_seen: float = 0.0
+    times_seen: int = 0
+
+    def public(self) -> dict[str, Any]:
+        """Return what Studio shows: everything but the faceprints themselves."""
+        return {
+            "id": self.id,
+            "name": self.name,
+            "details": list(self.details),
+            "first_seen": self.first_seen,
+            "last_seen": self.last_seen,
+            "times_seen": self.times_seen,
+            "faceprints": len(self.faceprints),
+        }
+
+
+class PeopleStore:
+    """The people file, kept readable only by the app."""
+
+    def __init__(self, path: Path) -> None:
+        """Use the people file at *path* (created when someone is first saved)."""
+        self.path = path
+        self._lock = threading.Lock()
+        self._people: dict[str, Person] = {}
+        self._matrix: NDArray[np.float32] = np.zeros((0, 128), dtype=np.float32)
+        self._owners: list[str] = []
+        self._load()
+
+    def _load(self) -> None:
+        if not self.path.exists():
+            return
+        try:
+            payload = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            logger.warning("Ignoring unreadable people file %s: %s", self.path, exc)
+            return
+        for raw in payload.get("people") or []:
+            try:
+                person = Person(
+                    id=str(raw["id"]),
+                    name=str(raw.get("name") or ""),
+                    details=[str(d) for d in raw.get("details") or []],
+                    faceprints=[[float(x) for x in fp] for fp in raw.get("faceprints") or [] if len(fp) == 128],
+                    first_seen=float(raw.get("first_seen") or 0),
+                    last_seen=float(raw.get("last_seen") or 0),
+                    times_seen=int(raw.get("times_seen") or 0),
+                )
+            except (KeyError, TypeError, ValueError):
+                continue
+            self._people[person.id] = person
+        self._index()
+
+    def _index(self) -> None:
+        rows, owners = [], []
+        for person in self._people.values():
+            for fp in person.faceprints:
+                rows.append(fp)
+                owners.append(person.id)
+        self._matrix = np.asarray(rows, dtype=np.float32).reshape(-1, 128)
+        self._owners = owners
+
+    def _save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"version": 1, "people": [p.__dict__ for p in self._people.values()]}
+        tmp = self.path.with_suffix(".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh)
+        tmp.replace(self.path)
+        self._index()
+
+    def match(self, faceprint: NDArray[np.float32]) -> tuple[Person | None, float]:
+        """Return the best-matching person (or None below the threshold) and the similarity."""
+        with self._lock:
+            if not self._owners:
+                return None, 0.0
+            sims = self._matrix @ faceprint
+            best = int(np.argmax(sims))
+            score = float(sims[best])
+            if score < MATCH_THRESHOLD:
+                return None, score
+            return self._people[self._owners[best]], score
+
+    def all(self) -> list[Person]:
+        """Return everyone, most recently seen first."""
+        with self._lock:
+            return sorted(self._people.values(), key=lambda p: -p.last_seen)
+
+    def get(self, person_id: str) -> Person | None:
+        """Return one person."""
+        with self._lock:
+            return self._people.get(person_id)
+
+    def find_by_name(self, name: str) -> Person | None:
+        """Return the person with this name (any case), if there is exactly one."""
+        wanted = name.strip().casefold()
+        with self._lock:
+            found = [p for p in self._people.values() if p.name.casefold() == wanted]
+        return found[0] if len(found) == 1 else None
+
+    def add(self, name: str, details: list[str], faceprints: list[NDArray[np.float32]]) -> Person:
+        """Save someone new."""
+        now = time.time()
+        person = Person(
+            id=uuid.uuid4().hex[:12],
+            name=name.strip(),
+            details=[d.strip() for d in details if d.strip()],
+            faceprints=[[round(float(x), 5) for x in fp] for fp in faceprints[-MAX_FACEPRINTS:]],
+            first_seen=now,
+            last_seen=now,
+            times_seen=1,
+        )
+        with self._lock:
+            self._people[person.id] = person
+            self._save()
+        return person
+
+    def update(
+        self,
+        person_id: str,
+        *,
+        name: str | None = None,
+        add_details: list[str] | None = None,
+        details: list[str] | None = None,
+        faceprints: list[NDArray[np.float32]] | None = None,
+        seen: bool = False,
+    ) -> Person | None:
+        """Change someone: name, details (added to, or replaced), more faceprints, seen now."""
+        with self._lock:
+            person = self._people.get(person_id)
+            if person is None:
+                return None
+            if name and name.strip():
+                person.name = name.strip()
+            if details is not None:
+                person.details = [d.strip() for d in details if d.strip()]
+            for d in add_details or []:
+                if d.strip() and d.strip() not in person.details:
+                    person.details.append(d.strip())
+            for fp in faceprints or []:
+                person.faceprints.append([round(float(x), 5) for x in fp])
+            person.faceprints = person.faceprints[-MAX_FACEPRINTS:]
+            if seen:
+                person.last_seen = time.time()
+                person.times_seen += 1
+            self._save()
+            return person
+
+    def forget(self, person_id: str) -> bool:
+        """Delete someone completely."""
+        with self._lock:
+            if self._people.pop(person_id, None) is None:
+                return False
+            self._save()
+            return True
+
+    def forget_all(self) -> int:
+        """Delete everyone."""
+        with self._lock:
+            count = len(self._people)
+            self._people.clear()
+            self._save()
+            return count
+
+
+# ---------------------------------------------------------------- watching
+
+
+def known_prompt(person: Person) -> str:
+    """Return what the conversation is told when someone known comes into view."""
+    about = "; ".join(person.details) if person.details else "nothing yet beyond their name"
+    return (
+        f"[System event: {person.name} is in front of you; you have met before. What you remember about them: "
+        f"{about}. Greet them by name in a short, natural way, and use what you know when it fits. If you learn "
+        "something new and lasting about them, call update_person.]"
+    )
+
+
+STRANGER_PROMPT = (
+    "[System event: someone you have not met is in front of you. Say hello and introduce yourself briefly, then "
+    "with friendly small talk find out their name and a few basics about them (for example how they know the "
+    "people here, what they do, what they enjoy). Ask one thing at a time and don't interrogate. As soon as you "
+    "know their name, call remember_person with their name and what you learned. When you learn more later, "
+    "call update_person.]"
+)
+
+
+class FaceWatcher:
+    """Checks the camera while the conversation runs and tells it who is there."""
+
+    def __init__(
+        self,
+        engine_factory: Callable[[], FaceEngine],
+        store: PeopleStore,
+        get_frame: Callable[[], NDArray[np.uint8] | None],
+        notify: Callable[[str], None],
+        interval: float = CHECK_INTERVAL_S,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        """Watch with *get_frame*; *notify* tells the conversation (called from the watcher's thread)."""
+        self._engine_factory = engine_factory
+        self._engine: FaceEngine | None = None
+        self.store = store
+        self._get_frame = get_frame
+        self._notify = notify
+        self._interval = interval
+        self._clock = clock
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+        self.current: Person | None = None
+        self._recent: deque[NDArray[np.float32]] = deque(maxlen=8)  # faceprints of the face in view now
+        self._stranger_frames = 0
+        self._stranger_greeted_at = -math.inf
+        self._last_face_at = -math.inf
+        self._greeted: dict[str, float] = {}
+        self.error: str | None = None
+
+    def start(self) -> None:
+        """Start watching on a thread of its own."""
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, name="face-watcher", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        """Stop watching."""
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(5)
+
+    def _run(self) -> None:
+        try:
+            self._engine = self._engine_factory()
+        except Exception as exc:  # noqa: BLE001 - no models, wrong models: face recognition just stays off
+            self.error = f"Face recognition couldn't start: {exc}"
+            logger.warning(self.error)
+            return
+        logger.info("Face recognition on")
+        while not self._stop.wait(self._interval):
+            try:
+                frame = self._get_frame()
+                if frame is not None:
+                    self.check(frame)
+            except Exception:  # noqa: BLE001 - one bad frame mustn't end the watching
+                logger.exception("Face check failed")
+
+    def check(self, frame: NDArray[np.uint8]) -> None:
+        """Look at one frame (also called directly by tests)."""
+        engine = self._engine or self._engine_factory()
+        self._engine = engine
+        now = self._clock()
+        faces = [f for f in engine.detect(frame) if min(f.box[2], f.box[3]) >= MIN_FACE_PX]
+        if not faces:
+            if now - self._last_face_at > GONE_AFTER_S:
+                with self._lock:
+                    self.current = None
+                    self._recent.clear()
+                    self._stranger_frames = 0
+            return
+        self._last_face_at = now
+        face = max(faces, key=lambda f: f.box[2] * f.box[3])  # the person closest to Reachy
+        fp = engine.faceprint(frame, face)
+        person, score = self.store.match(fp)
+        if person is not None:
+            self._on_known(person, fp, score, now)
+        else:
+            self._on_unknown(fp, now)
+
+    def _on_known(self, person: Person, fp: NDArray[np.float32], score: float, now: float) -> None:
+        with self._lock:
+            changed = self.current is None or self.current.id != person.id
+            self.current = person
+            if changed:
+                self._recent.clear()
+            self._recent.append(fp)
+            self._stranger_frames = 0
+        # A middling match is a new angle or new light: worth keeping, so the next one is surer.
+        extra = [fp] if score < 0.6 and len(person.faceprints) < MAX_FACEPRINTS else None
+        last = self._greeted.get(person.id, -math.inf)
+        greet = now - last > REGREET_AFTER_S
+        updated = self.store.update(person.id, faceprints=extra, seen=greet) or person
+        if greet:
+            self._greeted[person.id] = now
+            logger.info("Face recognition: %s is here", updated.name)
+            self._notify(known_prompt(updated))
+
+    def _on_unknown(self, fp: NDArray[np.float32], now: float) -> None:
+        with self._lock:
+            same = bool(self._recent) and self.current is None and float(self._recent[-1] @ fp) >= SAME_STRANGER
+            if not same:
+                self._recent.clear()
+                self._stranger_frames = 0
+            self.current = None
+            self._recent.append(fp)
+            self._stranger_frames += 1
+            ready = self._stranger_frames >= STRANGER_FRAMES and now - self._stranger_greeted_at > STRANGER_REGREET_S
+            if ready:
+                self._stranger_greeted_at = now
+        if ready:
+            logger.info("Face recognition: someone new is here")
+            self._notify(STRANGER_PROMPT)
+
+    # ---------------------------------------------------------- used by the tools
+
+    def remember(self, name: str, details: list[str]) -> dict[str, Any]:
+        """Save the person in front of Reachy now (or add to them, if that name is already known)."""
+        name = name.strip()
+        if not name:
+            return {"error": "A name is needed."}
+        with self._lock:
+            prints = list(self._recent)
+            current = self.current
+        if not prints:
+            return {"error": "Nobody is in front of the camera right now; ask them to look at Reachy."}
+        target = current or self.store.find_by_name(name)
+        if target is not None:
+            person = self.store.update(
+                target.id, name=name, add_details=details, faceprints=prints if current is None else None
+            )
+            if person is not None:
+                with self._lock:
+                    self.current = person
+                self._greeted[person.id] = self._clock()
+                return {"ok": True, "remembered": person.name, "details": person.details, "already_known": True}
+        person = self.store.add(name, details, prints)
+        with self._lock:
+            self.current = person
+            self._stranger_frames = 0
+        self._greeted[person.id] = self._clock()
+        logger.info("Face recognition: remembered %s", person.name)
+        return {"ok": True, "remembered": person.name, "details": person.details}
+
+    def add_details(self, details: list[str], name: str | None = None) -> dict[str, Any]:
+        """Add what Reachy learned about someone: the person in view, or *name*."""
+        with self._lock:
+            current = self.current
+        target = self.store.find_by_name(name) if name else current
+        if target is None:
+            return {"error": "I don't know who that is yet: learn their name and use remember_person first."}
+        person = self.store.update(target.id, add_details=details)
+        return {
+            "ok": True,
+            "person": person.name if person else target.name,
+            "details": person.details if person else [],
+        }
+
+    def forget(self, name: str | None = None) -> dict[str, Any]:
+        """Forget the person in view, or *name*, completely."""
+        with self._lock:
+            current = self.current
+        target = self.store.find_by_name(name) if name else current
+        if target is None:
+            return {"error": "I don't know who to forget."}
+        self.store.forget(target.id)
+        with self._lock:
+            if self.current is not None and self.current.id == target.id:
+                self.current = None
+            self._recent.clear()
+        return {"ok": True, "forgotten": target.name}
+
+
+_stores: dict[str, PeopleStore] = {}
+_stores_lock = threading.Lock()
+
+
+def get_store(instance_path: str | Path | None) -> PeopleStore | None:
+    """Return the one people store for this instance (the watcher and Studio's list share it)."""
+    folder = faces_dir(instance_path)
+    if folder is None:
+        return None
+    key = str(folder)
+    with _stores_lock:
+        if key not in _stores:
+            _stores[key] = PeopleStore(folder / PEOPLE_FILE)
+        return _stores[key]
