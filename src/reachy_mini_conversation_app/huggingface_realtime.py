@@ -368,6 +368,12 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
         self.deps.movement_manager.cancel_gesture()
         self._gesture_ends_at = 0.0
 
+    def _set_busy(self, busy: bool) -> None:
+        """Both antennas sway while Reachy works on an answer; one while it only listens."""
+        set_busy = getattr(self.deps.movement_manager, "set_busy", None)
+        if callable(set_busy):
+            set_busy(busy)
+
     def _set_listening(self, *, local: bool | None = None, server: bool | None = None) -> None:
         if local is not None:
             self._local_speech = local
@@ -1311,6 +1317,8 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
             ):
                 self._tool_batch_needs_response = True
 
+            if not self._in_flight_tool_calls and self._active_response_id is None:
+                self._set_busy(self._tool_batch_needs_response)  # answering the result, or done
             # Parallel tool calls in one turn: respond once every result is in, not per tool.
             if self._tool_batch_needs_response and not self._in_flight_tool_calls:
                 self._tool_batch_needs_response = False
@@ -1396,6 +1404,8 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                     if event.type == "input_audio_buffer.speech_stopped":
                         self._mark_activity("user_speech_stopped")
                         self._set_listening(server=False)
+                        if not self._name_gate.enabled or self._name_gate.engaged():
+                            self._set_busy(True)  # working out what was said
                         logger.debug("User speech stopped - server will auto-commit with VAD")
 
                     if event.type == "response.output_audio.done":
@@ -1412,6 +1422,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
 
                     if event.type == "response.created":
                         self._active_response_id = event.response.id
+                        self._set_busy(True)
                         self._reply_spoke = False
                         self._reply_answers_later = False
                         self._playback_interrupted = False
@@ -1443,6 +1454,8 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                         # Resume tracking for responses that emit no audio (text-only / tool-only).
                         self.deps.movement_manager.set_speaking(False)
                         self._start_loading_gestures()
+                        if not self._in_flight_tool_calls:
+                            self._set_busy(False)
                         if (
                             not self._reply_spoke
                             and not self._reply_answers_later
@@ -1497,7 +1510,9 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                             logger.debug("Ignoring empty user transcript")
                             continue
                         if not self._name_gate.should_answer(transcript):
+                            self._set_busy(False)
                             continue
+                        self._set_busy(True)
 
                         self._turn_user_done_at = time.perf_counter()
                         self._turn_response_created_at = None
@@ -1539,6 +1554,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                         if event.response_id in self._discarded_response_ids:
                             continue
                         self._reply_spoke = True
+                        self._set_busy(False)  # talking now
                         self._audio_response_id = event.response_id
                         decoded_pcm_bytes = base64.b64decode(event.delta)
                         decoded_pcm = np.frombuffer(decoded_pcm_bytes, dtype=np.int16).reshape(1, -1)
