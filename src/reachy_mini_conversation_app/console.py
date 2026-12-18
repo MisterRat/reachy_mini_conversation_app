@@ -922,6 +922,44 @@ class LocalStream:
                 raise JsonRpcError("No such person", reason="not_found")
             return {"forgotten": 1}
 
+        def _watcher() -> Any:
+            from reachy_mini_conversation_app import faces
+
+            watcher = getattr(self.handler, "_face_watcher", None)
+            if not isinstance(watcher, faces.FaceWatcher):
+                raise JsonRpcError("Face recognition isn't watching right now", reason="faces_not_watching")
+            return watcher
+
+        async def _rpc_faces_photo(_params: dict[str, object]) -> dict[str, object]:
+            # Studio does the face work on its own computer: the robot only takes the photo.
+            import base64
+
+            _watcher()
+            media = self.handler.deps.reachy_mini.media
+            jpeg = await asyncio.to_thread(media.get_frame_jpeg)
+            if jpeg is None:
+                raise JsonRpcError("The camera gave no picture", reason="no_frame")
+            return {"jpeg": base64.b64encode(jpeg).decode("ascii")}
+
+        async def _rpc_faces_seen(params: dict[str, object]) -> dict[str, object]:
+            raw = params.get("faces")
+            if not isinstance(raw, list):
+                raise JsonRpcError("faces must be a list", reason="invalid_params", code=-32602)
+            found = []
+            for item in raw:
+                box = item.get("box") if isinstance(item, dict) else None
+                fp = item.get("faceprint") if isinstance(item, dict) else None
+                if not (isinstance(box, list) and len(box) == 4 and isinstance(fp, list) and len(fp) == 128):
+                    raise JsonRpcError(
+                        "each face needs a box (4 numbers) and a faceprint (128)", reason="invalid_params", code=-32602
+                    )
+                found.append((tuple(float(v) for v in box), np.asarray(fp, dtype=np.float32)))
+            watcher = _watcher()
+            await asyncio.to_thread(watcher.seen_by_studio, found)
+            return {"ok": True}
+
+        rpc.register("faces.photo", _rpc_faces_photo)
+        rpc.register("faces.seen", _rpc_faces_seen)
         rpc.register("faces.status", _rpc_faces_status)
         rpc.register("faces.set_enabled", _rpc_faces_set_enabled)
         rpc.register("faces.list", _rpc_faces_list)

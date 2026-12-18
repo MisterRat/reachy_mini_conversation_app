@@ -96,6 +96,27 @@ def test_new_people_are_greeted_then_remembered_then_recognised(tmp_path: Path) 
     assert store.all() == []
 
 
+def test_studio_does_the_work_then_the_robot_takes_over(tmp_path: Path) -> None:
+    """Faces found by Studio count like the robot's own; without Studio the robot checks itself again."""
+    told: list[str] = []
+    clock = [0.0]
+    store = faces.PeopleStore(tmp_path / "people.json")
+    watcher = faces.FaceWatcher(FakeEngine, store, lambda: None, told.append, clock=lambda: clock[0])  # type: ignore[arg-type]
+    assert not watcher.studio_helping
+
+    for _ in range(faces.STRANGER_FRAMES):
+        clock[0] += faces.CHECK_INTERVAL_S
+        watcher.seen_by_studio([((0.0, 0.0, 120.0, 120.0), _unit(7) * 3)])  # any length: made unit
+    assert told == [faces.STRANGER_PROMPT]
+    assert watcher.studio_helping
+    assert watcher.remember("Ana", [])["ok"]
+
+    clock[0] += faces.STUDIO_HELPS_FOR_S + 1
+    assert not watcher.studio_helping  # Studio closed: the robot's own checks resume
+    watcher.seen_by_studio([((0.0, 0.0, 20.0, 20.0), _unit(7))])  # too small to count: nobody there
+    assert watcher.current is not None  # not gone yet (GONE_AFTER_S)
+
+
 def test_remember_needs_someone_in_view(tmp_path: Path) -> None:
     """With nobody in front of the camera there is no face to remember."""
     watcher = faces.FaceWatcher(FakeEngine, faces.PeopleStore(tmp_path / "p.json"), lambda: None, lambda _t: None)  # type: ignore[arg-type]
