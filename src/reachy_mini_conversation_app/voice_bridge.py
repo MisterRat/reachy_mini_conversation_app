@@ -558,6 +558,7 @@ class Session:
             item_id, audio = await self._turns.get()
             try:
                 text = await self.backends.transcribe(audio, self.language, _name_hint())
+                text = _fix_name(text)
             except Exception as exc:  # noqa: BLE001 - reported to the app, the conversation goes on
                 logger.warning("Speech recognition failed: %s", exc)
                 await self.error(f"Speech recognition failed: {exc}")
@@ -841,6 +842,16 @@ def _robot_name() -> str:
         return str(settings_from_env().name or "")
     except Exception:  # noqa: BLE001 - only a hint
         return ""
+
+
+def _fix_name(text: str) -> str:
+    """Spell the robot's name right however it was heard ("Kiba" for "Kiva")."""
+    name = _robot_name()
+    if not name or not text:
+        return text
+    from reachy_mini_conversation_app.name_mode import fix_name
+
+    return fix_name(text, name)
 
 
 def _name_hint() -> str:

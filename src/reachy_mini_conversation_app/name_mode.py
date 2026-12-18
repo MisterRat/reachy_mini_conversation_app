@@ -61,6 +61,7 @@ def _sound_key(word: str) -> str:
     word = re.sub(r"(ie|ee|ey|ea|i|y)$", "Y", word)  # the final "ee" sound, however it's spelled
     word = re.sub(r"ph", "f", word)
     word = re.sub(r"ck|q", "k", word)
+    word = word.replace("v", "b")  # a "v" is often heard as "b": "Kiva" as "Kiba"
     word = re.sub(r"[aeiouy]+", "a", word)  # vowel sounds blur in transcripts
     word = re.sub(r"(.)\1+", r"\1", word)
     return word.replace("Y", "y")
@@ -70,23 +71,51 @@ def _words(text: str) -> list[str]:
     return [w.lower() for w in _WORD.findall(text)]
 
 
-def name_heard(transcript: str, name: str) -> bool:
-    """Return True when ``transcript`` contains ``name``, allowing for how speech recognition spells it."""
-    wanted = _words(name)
-    heard = _words(transcript)
-    if not wanted:
-        return False
+def _targets(wanted: list[str]) -> set[str]:
     target = _sound_key("".join(wanted))
     targets = {target}
     # A name ending in an unstressed "a" is often heard without it: "Gemma" as "Gem".
     if len(target) >= 4 and target.endswith("a") and not target.endswith("aa"):
         targets.add(target[:-1])
-    # Recognisers split or join names ("Rich y", "Misterat"), so compare runs of one word more or less.
-    for size in range(max(1, len(wanted) - 1), len(wanted) + 2):
-        for start in range(len(heard) - size + 1):
-            if _sound_key("".join(heard[start : start + size])) in targets:
-                return True
-    return False
+    return targets
+
+
+def _name_spans(transcript: str, name: str) -> list[tuple[int, int]]:
+    """Return the character spans of ``transcript`` that are the name, however it was spelled."""
+    wanted = _words(name)
+    if not wanted:
+        return []
+    targets = _targets(wanted)
+    words = list(_WORD.finditer(transcript))
+    spans: list[tuple[int, int]] = []
+    i = 0
+    while i < len(words):
+        # Recognisers split or join names ("Rich y", "Misterat"), so compare runs of one word more or less.
+        for size in range(len(wanted) + 1, max(1, len(wanted) - 1) - 1, -1):
+            run = words[i : i + size]
+            if len(run) == size and _sound_key("".join(w.group(0) for w in run)) in targets:
+                spans.append((run[0].start(), run[-1].end()))
+                i += size
+                break
+        else:
+            i += 1
+    return spans
+
+
+def name_heard(transcript: str, name: str) -> bool:
+    """Return True when ``transcript`` contains ``name``, allowing for how speech recognition spells it."""
+    return bool(_name_spans(transcript, name))
+
+
+def fix_name(transcript: str, name: str) -> str:
+    """Spell the robot's name right in what was heard ("Kiba, hi" -> "Kiva, hi"), so the AI isn't misled."""
+    name = name.strip()
+    if not name:
+        return transcript
+    out = transcript
+    for start, end in reversed(_name_spans(transcript, name)):
+        out = out[:start] + name + out[end:]
+    return out
 
 
 class NameGate:

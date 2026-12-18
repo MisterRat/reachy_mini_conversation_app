@@ -105,12 +105,14 @@ def test_setting_an_address_offers_the_tool(profile: str, tmp_path: Path, monkey
     assert local_first.LOCAL_WEATHER_TOOL in _read_profile_tool_names(tmp_path)
 
 
-def test_a_hand_picked_toolset_is_left_alone(profile: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Unticking the tool in Tool access keeps it off; ticking it keeps it on."""
+def test_search_is_offered_once_set_up_whatever_the_personality(
+    profile: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Personalities don't limit tools: an old hand-picked list neither hides nor doubles it."""
     monkeypatch.setenv(local_first.SEARCH_URL_ENV, "http://search-server.local:8888")
 
     write_profile_tool_override(profile, ["dance"], tmp_path)
-    assert local_first.LOCAL_SEARCH_TOOL not in _read_profile_tool_names(tmp_path)
+    assert local_first.LOCAL_SEARCH_TOOL in _read_profile_tool_names(tmp_path)
 
     write_profile_tool_override(profile, ["dance", local_first.LOCAL_SEARCH_TOOL], tmp_path)
     assert _read_profile_tool_names(tmp_path).count(local_first.LOCAL_SEARCH_TOOL) == 1
