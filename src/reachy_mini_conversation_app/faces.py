@@ -647,6 +647,20 @@ class FaceWatcher:
             "details": person.details if person else [],
         }
 
+    def forget_detail(self, query: str, name: str | None = None) -> dict[str, Any]:
+        """Remove what Reachy remembers about someone that contains *query*: the person in view, or *name*."""
+        with self._lock:
+            current = self.current
+        target = self.store.find_by_name(name) if name else current
+        if target is None:
+            return {"error": "I don't know who that is."}
+        q = query.strip().lower()
+        gone = [d for d in target.details if q and q in d.lower()]
+        if not gone:
+            return {"error": f'Nothing about {target.name} matched "{query}"; nothing was forgotten.'}
+        self.store.update(target.id, details=[d for d in target.details if d not in gone])
+        return {"ok": True, "person": target.name, "forgotten": gone}
+
     def forget(self, name: str | None = None) -> dict[str, Any]:
         """Forget the person in view, or *name*, completely."""
         with self._lock:
