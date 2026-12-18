@@ -89,6 +89,23 @@ async def test_clear_audio_queue_flushes_the_sdk_player() -> None:
 
 
 @pytest.mark.asyncio
+async def test_cutting_reachy_off_ends_its_audio_now() -> None:
+    """Flushing the player means Reachy stopped talking now, so name mode's follow-up time counts from here."""
+    import time
+
+    handler = MagicMock()
+    handler.output_queue = asyncio.Queue()
+    handler.playback_until = time.monotonic() + 30.0  # was going to talk for a while
+    robot = SimpleNamespace(media=SimpleNamespace(audio=SimpleNamespace(clear_player=MagicMock())))
+    stream = LocalStream(handler, robot)
+
+    before = time.monotonic()
+    await stream.clear_audio_queue()
+
+    assert before <= handler.playback_until <= time.monotonic()  # not 0: "never talked" would end the follow-up
+
+
+@pytest.mark.asyncio
 async def test_clear_audio_queue_drains_queue_in_place() -> None:
     """The output queue is drained in place, not replaced with a new object."""
     handler = MagicMock()

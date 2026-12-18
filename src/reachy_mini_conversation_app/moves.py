@@ -597,6 +597,8 @@ class MovementManager:
             if choice.breathes and choice.start_after_s is not None
             else self.idle_inactivity_delay
         )
+        if self._busy:
+            delay = 0.0  # show "working on it" straight away
         if (
             self.state.current_move is None
             and not self.move_queue
@@ -617,7 +619,7 @@ class MovementManager:
                     breathing_move = BreathingMove(
                         interpolation_start_pose=current_head_pose,
                         interpolation_start_antennas=current_antennas,
-                        interpolation_duration=1.0,
+                        interpolation_duration=0.3 if self._busy else 1.0,
                         breathe=breathe,
                         sway_antennas=True,
                         antenna_mode=lambda: "both" if self._busy else "one",
