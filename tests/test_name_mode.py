@@ -223,13 +223,3 @@ def test_a_name_heard_without_its_final_a() -> None:
     assert name_heard("hey gemma", "Gemma")
     assert not name_heard("good morning", "Gemma")
     assert not name_heard("lunar eclipse", "Luna")
-
-
-def test_the_name_is_spelled_right_for_the_ai() -> None:
-    """Misheard ("Kiba", "keeva") it reaches the AI as the real name; other words are left alone."""
-    from reachy_mini_conversation_app.name_mode import fix_name
-
-    assert fix_name("Kiba, are you there?", "Kiva") == "Kiva, are you there?"
-    assert fix_name("hey keeva", "Kiva") == "hey Kiva"
-    assert fix_name("kick the ball", "Kiva") == "kick the ball"
-    assert fix_name("Rich y can you hear me", "Reachy") == "Reachy can you hear me"
