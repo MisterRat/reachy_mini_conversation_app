@@ -165,13 +165,21 @@ class BreathingMove(Move):  # type: ignore
 ANTENNA_EASE_S = 0.6  # how fast an antenna starts or stops swaying
 
 
+ANTENNA_PAUSE_S = 5.0  # rest between one antenna's move and the other's while it listens
+
+
 def _antenna_targets(mode: str, t: float, frequency: float) -> np.ndarray:
-    """Return how much each antenna should sway: both, or one at a time taking turns."""
+    """Return how much each antenna should sway: both, or one at a time taking turns with a rest between."""
     if mode != "one":
         return np.array([1.0, 1.0])
-    swing = 1.0 / frequency
-    right_turn = int(t // (2 * swing)) % 2 == 0  # two swings each, then the other one
-    return np.array([1.0, 0.0]) if right_turn else np.array([0.0, 1.0])
+    swing = 2.0 / frequency  # two swings, then a rest, then the other antenna
+    cycle = 2 * (swing + ANTENNA_PAUSE_S)
+    phase = t % cycle
+    if phase < swing:
+        return np.array([1.0, 0.0])
+    if swing + ANTENNA_PAUSE_S <= phase < 2 * swing + ANTENNA_PAUSE_S:
+        return np.array([0.0, 1.0])
+    return np.array([0.0, 0.0])
 
 
 def _minimum_jerk(progress: float) -> float:

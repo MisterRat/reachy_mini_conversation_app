@@ -107,17 +107,22 @@ def test_antennas_sway_while_listening_with_idle_off_until_the_time_limit() -> N
 
 
 def test_one_antenna_at_a_time_while_listening_both_while_busy() -> None:
-    """Listening: the antennas take turns. Busy (the AI, a search...): both sway together."""
+    """Listening: one antenna moves, a 5 s rest, then the other. Busy (the AI, a search...): both together."""
     mode = ["one"]
     move = BreathingMove(
         np.eye(4, dtype=np.float32), (0.0, 0.0), interpolation_duration=0.0, antenna_mode=lambda: mode[0]
     )
-    for i in range(1, 400):  # 4 s at 100 Hz: the first antenna's two swings
-        antennas = move.evaluate(i / 100)[1]
-    assert antennas is not None
-    assert abs(move._gains[0] - 1.0) < 0.05 and move._gains[1] < 0.05  # one moves, the other rests
+    for i in range(1, 380):  # nearly 4 s at 100 Hz: the first antenna's two swings
+        move.evaluate(i / 100)
+    assert move._gains[0] > 0.95 and move._gains[1] < 0.05  # one moves, the other rests
+    for i in range(380, 850):  # into the 5 s rest
+        move.evaluate(i / 100)
+    assert np.all(move._gains < 0.05)  # both still
+    for i in range(850, 1250):  # the other antenna's turn
+        move.evaluate(i / 100)
+    assert move._gains[0] < 0.05 and move._gains[1] > 0.95
 
     mode[0] = "both"
-    for i in range(400, 600):
+    for i in range(1250, 1450):
         move.evaluate(i / 100)
     assert np.all(move._gains > 0.9)  # both, eased in over a moment rather than jumping
