@@ -157,6 +157,18 @@ def run(
     # After the .env: what the user changed through the UI wins over it.
     load_settings_into_runtime(instance_path)
 
+    # The built-in voice server (voice_bridge.py), when the user chose it: the app talks to it here.
+    from reachy_mini_conversation_app.voice_bridge import apply_bridge
+
+    try:
+        bridge_url = apply_bridge(instance_path)
+    except Exception as e:
+        logger.error("Built-in voice server did not start: %s", e)
+        bridge_url = None
+    if bridge_url:
+        config.HF_REALTIME_CONNECTION_MODE = HF_LOCAL_CONNECTION_MODE
+        config.HF_REALTIME_WS_URL = bridge_url
+
     logger.info(
         "Configured Hugging Face realtime backend, connection mode: %s",
         get_hf_connection_selection().mode,

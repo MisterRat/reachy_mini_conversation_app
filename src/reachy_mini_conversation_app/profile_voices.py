@@ -106,12 +106,57 @@ def read_profile_voice_override(
     return read_profile_voices(instance_path).profiles.get(canonical_profile_name(profile))
 
 
+# The packaged personalities name Qwen3-TTS's stock voices (Pollen's server). With
+# your own voice server (Kokoro), each gets the Kokoro voice closest to its
+# character instead, unless you picked one for it yourself.
+KOKORO_VOICES: dict[str, str] = {
+    "victorian_butler": "bm_george",
+    "nature_documentarian": "bm_fable",
+    "queen_antennette": "bf_emma",
+    "noir_detective": "am_onyx",
+    "hype_bot": "am_puck",
+    "captain_circuit": "am_fenrir",
+    "chess_coach": "am_michael",
+    "mars_rover": "am_liam",
+    "sorry_bro": "am_echo",
+    "mad_scientist_assistant": "bm_lewis",
+    "chef_bot_appetit": "ff_siwis",
+    "cosmic_kitchen": "af_bella",
+    "bored_teenager": "af_sky",
+    "time_traveler": "af_aoede",
+}
+
+
+def _own_voice_server() -> bool:
+    from reachy_mini_conversation_app.config import HF_LOCAL_CONNECTION_MODE, get_hf_connection_selection
+
+    try:
+        return get_hf_connection_selection().mode == HF_LOCAL_CONNECTION_MODE
+    except RuntimeError:
+        return False
+
+
+def kokoro_voice_for(profile: str | None, authored: str | None) -> str | None:
+    """Return the Kokoro voice for a packaged personality whose own voice is a Qwen3-TTS one."""
+    from reachy_mini_conversation_app.config import HF_AVAILABLE_VOICES
+
+    if not authored or authored not in HF_AVAILABLE_VOICES:
+        return None
+    return KOKORO_VOICES.get(canonical_profile_name(profile).rsplit("/", 1)[-1])
+
+
 def read_profile_voice(
     profile: str | None,
     instance_path: str | Path | None,
 ) -> str | None:
     """Return the effective voice for a profile, or None to use the backend default."""
-    return read_profile_voice_override(profile, instance_path) or read_profile(profile).voice
+    override = read_profile_voice_override(profile, instance_path)
+    if override:
+        return override
+    authored = read_profile(profile).voice
+    if _own_voice_server():
+        return kokoro_voice_for(profile, authored) or authored
+    return authored
 
 
 def write_profile_voice_override(
