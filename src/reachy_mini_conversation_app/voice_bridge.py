@@ -32,7 +32,7 @@ import logging
 import threading
 from typing import Any
 from pathlib import Path
-from dataclasses import asdict, fields, dataclass
+from dataclasses import asdict, fields, replace, dataclass
 from collections.abc import AsyncIterator
 
 import httpx
@@ -92,6 +92,9 @@ class BridgeSettings:
     tts_key: str = ""
     tts_model: str = "kokoro"
     tts_voice: str = ""
+    # Keep the last few things heard as sound files (to check how the robot's mic sounds).
+    save_heard: bool = False
+    heard_dir: str = ""  # set when the bridge starts: <app settings>/heard
 
     def public(self) -> dict[str, Any]:
         """Return the settings without the keys, plus which keys are set."""
@@ -165,6 +168,39 @@ def update_bridge_settings(instance_path: str | Path | None, changes: dict[str, 
 
 
 # ---------------------------------------------------------------- audio helpers
+
+
+HEARD_KEEP = 10  # sound files kept
+
+
+def level_db(pcm: NDArray[np.int16]) -> tuple[float, float]:
+    """Return (average, peak) loudness in dB below full scale; 0 dB is the loudest the mic can record."""
+    if pcm.size == 0:
+        return (-120.0, -120.0)
+    x = pcm.astype(np.float64) / 32768.0
+    rms = float(np.sqrt(np.mean(x * x)))
+    peak = float(np.max(np.abs(x)))
+    return (round(20 * np.log10(max(rms, 1e-6)), 1), round(20 * np.log10(max(peak, 1e-6)), 1))
+
+
+def save_heard(folder: Path, pcm: NDArray[np.int16], text: str, stamp: str) -> Path:
+    """Save one thing heard as <stamp>.wav, note it in heard.jsonl, and keep only the last few."""
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{stamp}.wav"
+    path.write_bytes(pcm_to_wav(pcm))
+    average, peak = level_db(pcm)
+    entry = {
+        "file": path.name,
+        "text": text,
+        "seconds": round(pcm.size / SAMPLE_RATE, 2),
+        "average_db": average,
+        "peak_db": peak,
+    }
+    with (folder / "heard.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps(entry) + "\n")
+    for old in sorted(folder.glob("*.wav"))[:-HEARD_KEEP]:
+        old.unlink(missing_ok=True)
+    return path
 
 
 def pcm_to_wav(pcm: NDArray[np.int16], rate: int = SAMPLE_RATE) -> bytes:
@@ -570,6 +606,12 @@ class Session:
             item_id, audio = await self._turns.get()
             try:
                 text = await self.backends.transcribe(audio, self.language, _name_hint())
+                if self.backends.settings.heard_dir:
+                    stamp = time.strftime("%Y%m%d-%H%M%S") + f"-{item_id[-4:]}"
+                    try:
+                        await asyncio.to_thread(save_heard, Path(self.backends.settings.heard_dir), audio, text, stamp)
+                    except OSError as exc:
+                        logger.warning("Couldn't save what was heard: %s", exc)
             except Exception as exc:  # noqa: BLE001 - reported to the app, the conversation goes on
                 logger.warning("Speech recognition failed: %s", exc)
                 await self.error(f"Speech recognition failed: {exc}")
@@ -994,6 +1036,8 @@ def apply_bridge(instance_path: str | Path | None) -> str | None:
             _running = None
         if not settings.enabled:
             return None
+        if settings.save_heard and instance_path is not None:
+            settings = replace(settings, heard_dir=str(Path(instance_path) / "heard"))
         bridge = VoiceBridge(settings)
         _running = bridge
         bridge.start()

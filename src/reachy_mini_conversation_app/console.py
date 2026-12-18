@@ -1240,7 +1240,10 @@ class LocalStream:
             logger.info("User intervention: flushing player queue")
             handler = self.handler
             handler.playback_epoch += 1
-            handler.playback_until = 0.0
+            # The audio stops now (not "never played"): name mode's follow-up time counts from here.
+            ends = getattr(handler, "playback_until", 0.0)
+            now = time.monotonic()
+            handler.playback_until = min(ends, now) if isinstance(ends, (int, float)) else now
             self._playback_clock = 0.0
             handler.playback_pending_frames = 0
             handler.playback_ready.clear()

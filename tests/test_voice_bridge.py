@@ -356,3 +356,15 @@ async def test_the_ai_answers_without_thinking_first() -> None:
     assert first == again == [{"text": "Hi."}]
     assert bodies[0]["chat_template_kwargs"] == {"enable_thinking": False}
     assert all("chat_template_kwargs" not in b for b in bodies[1:])
+
+
+def test_what_was_heard_can_be_kept_to_check_the_mic(tmp_path: Path) -> None:
+    """Off by default; on, the last few things heard are kept as sound files with their loudness."""
+    assert vb.BridgeSettings().save_heard is False
+    loud = (np.sin(np.linspace(0, 2000, 16000)) * 16000).astype(np.int16)  # about -6 dB peak
+    for i in range(vb.HEARD_KEEP + 3):
+        vb.save_heard(tmp_path, loud, "Hello Gemma", f"20261218-1200{i:02d}")
+    assert len(list(tmp_path.glob("*.wav"))) == vb.HEARD_KEEP
+    entry = json.loads((tmp_path / "heard.jsonl").read_text().splitlines()[-1])
+    assert entry["text"] == "Hello Gemma" and entry["seconds"] == 1.0
+    assert -8 < entry["peak_db"] < -4 and entry["average_db"] < entry["peak_db"]
