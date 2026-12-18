@@ -334,3 +334,25 @@ def test_the_ai_is_told_its_name(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "Your name is Gemma" in session._messages({})[0]["content"]
     monkeypatch.delenv("REACHY_MINI_NAME")
     assert "Your name is" not in session._messages({})[0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_the_ai_answers_without_thinking_first() -> None:
+    """Thinking first keeps Reachy quiet for seconds: it is turned off, and dropped for a server that refuses it."""
+    bodies: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        bodies.append(body)
+        if "chat_template_kwargs" in body and len(bodies) == 1:
+            return httpx.Response(400, json={"error": "unknown field chat_template_kwargs"})
+        sse = 'data: {"choices": [{"delta": {"content": "Hi."}}]}\n\ndata: [DONE]\n\n'
+        return httpx.Response(200, content=sse.encode(), headers={"content-type": "text/event-stream"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        backends = vb.Backends(_settings(), client)
+        first = [p async for p in backends.chat([{"role": "user", "content": "hi"}], [])]
+        again = [p async for p in backends.chat([{"role": "user", "content": "hi"}], [])]
+    assert first == again == [{"text": "Hi."}]
+    assert bodies[0]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert all("chat_template_kwargs" not in b for b in bodies[1:])
