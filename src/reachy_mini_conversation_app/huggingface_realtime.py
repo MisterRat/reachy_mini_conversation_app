@@ -122,6 +122,9 @@ class HFNativeRateAudioPCM(TypedDict):
     rate: None
 
 
+BRIDGE_ECHO_TAIL_S = 0.5  # the room's echo after Reachy stops (built-in voice server only)
+
+
 def _native_rate_audio_pcm() -> HFNativeRateAudioPCM:
     """Return the Hugging Face native-rate PCM config."""
     return {"type": "audio/pcm", "rate": None}
@@ -1652,6 +1655,12 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
         if self._finishing_speech:
             # Neither server VAD nor local barge-in gets to hear anything.
             return
+        if getattr(self, "_via_bridge", False) and (
+            self.playback_pending_frames > 0 or self.playback_until + BRIDGE_ECHO_TAIL_S > time.monotonic()
+        ):
+            # The built-in voice server: while Reachy's own voice plays, the microphone mostly hears that,
+            # and it would stop the reply. Listening resumes once the speaker has really finished.
+            return
 
         # Reshape if needed
         if audio_frame.ndim == 2:
@@ -1680,7 +1689,9 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
             except Exception as e:
                 logger.debug("Dropping audio frame: connection not ready (%s)", e)
 
-        if self._local_vad is not None:
+        # Through the built-in voice bridge the bridge already runs speech detection on
+        # this audio (and tells us when someone talks): don't run a second detector.
+        if self._local_vad is not None and not getattr(self, "_via_bridge", False):
             if self._local_speech_timeout is not None:
                 self._local_speech_timeout.cancel()
                 self._local_speech_timeout = None
@@ -1762,6 +1773,9 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
             )
             self._realtime_connect_query = connect_query
             logger.info("Using direct Hugging Face realtime endpoint %s", direct_realtime_url)
+            from reachy_mini_conversation_app.voice_bridge import bridge_status
+
+            self._via_bridge = bool(bridge_status()["running"]) and "127.0.0.1" in direct_realtime_url
             return client
 
         session_url = connection_selection.session_url

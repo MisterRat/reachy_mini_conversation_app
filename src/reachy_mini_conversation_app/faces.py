@@ -1,7 +1,10 @@
 """Face recognition: Reachy remembers the people it meets.
 
-While Reachy talks on its own and this is switched on, the camera is checked
-about once a second. Faces are found with YuNet and turned into a faceprint
+While Reachy talks on its own and this is switched on, a photo is taken every
+3 seconds (the camera never streams for this).  While Studio is running it does
+the face work on its own computer: it asks for the photo (``faces.photo``) and
+sends back what it found (``faces.seen``), so the robot only takes the photo.
+When Studio stops, the robot goes back to doing it itself. Faces are found with YuNet and turned into a faceprint
 (128 numbers) with SFace, both small ONNX models from OpenCV's model zoo that
 Studio copies to the robot (models_dir()). No picture is kept: only faceprints,
 the name and what the person told Reachy, in ``faces/people.json`` in the app's
@@ -50,8 +53,9 @@ SAME_STRANGER = 0.30  # looser: consecutive frames of one new face
 MIN_FACE_PX = 60  # smaller faces are too far away to recognise well
 MIN_SCORE = 0.75
 MAX_FACEPRINTS = 12
-CHECK_INTERVAL_S = 1.0
-STRANGER_FRAMES = 3  # a new face must be seen this many times in a row
+CHECK_INTERVAL_S = 3.0  # one photo every 3 seconds
+STRANGER_FRAMES = 2  # a new face must be seen in this many photos in a row
+STUDIO_HELPS_FOR_S = 2.5 * CHECK_INTERVAL_S  # no word from Studio for this long: the robot takes over again
 REGREET_AFTER_S = 30 * 60
 STRANGER_REGREET_S = 5 * 60
 GONE_AFTER_S = 10.0
@@ -468,7 +472,13 @@ class FaceWatcher:
         self._stranger_greeted_at = -math.inf
         self._last_face_at = -math.inf
         self._greeted: dict[str, float] = {}
+        self._studio_at = -math.inf
         self.error: str | None = None
+
+    @property
+    def studio_helping(self) -> bool:
+        """Whether Studio has been doing the face work lately."""
+        return self._clock() - self._studio_at < STUDIO_HELPS_FOR_S
 
     def start(self) -> None:
         """Start watching on a thread of its own."""
@@ -491,6 +501,8 @@ class FaceWatcher:
             return
         logger.info("Face recognition on")
         while not self._stop.wait(self._interval):
+            if self.studio_helping:
+                continue  # Studio takes the photos and does the work
             try:
                 frame = self._get_frame()
                 if frame is not None:
@@ -504,7 +516,22 @@ class FaceWatcher:
         self._engine = engine
         now = self._clock()
         faces = [f for f in engine.detect(frame) if min(f.box[2], f.box[3]) >= MIN_FACE_PX]
-        if not faces:
+        face = max(faces, key=lambda f: f.box[2] * f.box[3]) if faces else None  # the person closest to Reachy
+        self._judge(None if face is None else engine.faceprint(frame, face), now)
+
+    def seen_by_studio(self, found: list[tuple[tuple[float, float, float, float], NDArray[np.float32]]]) -> None:
+        """Take what Studio found in a photo: (box, faceprint) for each face."""
+        self._studio_at = self._clock()
+        big = [(box, fp) for box, fp in found if min(box[2], box[3]) >= MIN_FACE_PX]
+        if not big:
+            self._judge(None, self._studio_at)
+            return
+        _box, fp = max(big, key=lambda item: item[0][2] * item[0][3])
+        fp = np.asarray(fp, dtype=np.float32)
+        self._judge((fp / (np.linalg.norm(fp) + 1e-9)).astype(np.float32), self._studio_at)
+
+    def _judge(self, fp: NDArray[np.float32] | None, now: float) -> None:
+        if fp is None:
             if now - self._last_face_at > GONE_AFTER_S:
                 with self._lock:
                     self.current = None
@@ -512,8 +539,6 @@ class FaceWatcher:
                     self._stranger_frames = 0
             return
         self._last_face_at = now
-        face = max(faces, key=lambda f: f.box[2] * f.box[3])  # the person closest to Reachy
-        fp = engine.faceprint(frame, face)
         person, score = self.store.match(fp)
         if person is not None:
             self._on_known(person, fp, score, now)
