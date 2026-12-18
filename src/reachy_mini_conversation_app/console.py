@@ -12,6 +12,7 @@ import threading
 from typing import TYPE_CHECKING, Any, List, TypeVar, Optional, cast
 from pathlib import Path
 from collections import deque
+from dataclasses import fields as dataclass_fields
 from collections.abc import Mapping, Callable, Coroutine
 
 import numpy as np
@@ -33,6 +34,7 @@ from reachy_mini_conversation_app.config import (
     set_custom_profile,
     get_available_voices,
     get_hf_direct_ws_url,
+    normalize_voice_speed,
     build_hf_direct_ws_url,
     has_hf_realtime_target,
     parse_hf_direct_target,
@@ -42,7 +44,15 @@ from reachy_mini_conversation_app.config import (
 )
 from reachy_mini_conversation_app.prompts import get_session_voice, get_session_language, get_session_instructions
 from reachy_mini_conversation_app.streaming import AdditionalOutputs, audio_to_float32
+from reachy_mini_conversation_app.local_first import protect_settings_app
 from reachy_mini_conversation_app.rfid_routes import RfidController, register_rfid_methods
+from reachy_mini_conversation_app.voice_bridge import (
+    BridgeSettings,
+    apply_bridge,
+    bridge_status,
+    read_bridge_settings,
+    update_bridge_settings,
+)
 from reachy_mini_conversation_app.memory_routes import register_memory_methods
 from reachy_mini_conversation_app.profile_store import canonical_profile_name
 from reachy_mini_conversation_app.vision_routes import register_vision_methods
@@ -638,6 +648,7 @@ class LocalStream:
         if self._settings_app is None:
             return
         settings_app = self._settings_app
+        protect_settings_app(settings_app)
 
         static_dir = Path(__file__).parent / "static"
         index_file = static_dir / "index.html"
@@ -675,6 +686,8 @@ class LocalStream:
                 # What the mobile client would otherwise need four more calls for.
                 "personality": config.REACHY_MINI_CUSTOM_PROFILE,
                 "voice": self.get_current_voice(),
+                "voice_speed": config.VOICE_SPEED,
+                "faces_enabled": config.FACES_ENABLED,
                 "language": get_session_language(),
                 "memory_enabled": config.MEMORY_ENABLED,
                 "local_vad_enabled": config.LOCAL_VAD_ENABLED,
@@ -815,7 +828,147 @@ class LocalStream:
             self._set_gestures_level(level)
             return {"level": config.GESTURES_LEVEL}
 
+        async def _rpc_voice_set_speed(params: dict[str, object]) -> dict[str, object]:
+            speed = normalize_voice_speed(params.get("speed"))
+            if speed is None:
+                raise JsonRpcError("speed must be a number (0.5 to 2)", reason="invalid_params", code=-32602)
+            self._save_settings(AppSettings(voice_speed=speed))
+            try:
+                status = await self._run_on_stream_loop(self.handler.change_speed(speed))
+            except Exception as exc:  # noqa: BLE001 - saved either way; the next session uses it
+                logger.warning("Voice speed saved but not applied live: %s", exc)
+                status = "Saved. The new speed starts with the next conversation."
+            return {"speed": config.VOICE_SPEED, "status": status}
+
+        async def _rpc_bridge_get(_params: dict[str, object]) -> dict[str, object]:
+            return {**read_bridge_settings(self._instance_path).public(), **bridge_status()}
+
+        async def _rpc_bridge_set(params: dict[str, object]) -> dict[str, object]:
+            """Set up the built-in voice server (voice_bridge.py) and point the conversation at it."""
+            known = {f.name for f in dataclass_fields(BridgeSettings)}
+            changes = {k: v for k, v in params.items() if k in known}
+            settings = update_bridge_settings(self._instance_path, changes)
+            try:
+                url = await asyncio.to_thread(apply_bridge, self._instance_path)
+            except Exception as exc:
+                raise JsonRpcError(str(exc), reason="bridge_failed") from exc
+            if url:
+                message = self._apply_setting_with_restart(
+                    AppSettings(hf_connection_mode=HF_LOCAL_CONNECTION_MODE, hf_ws_url=url), "voice_bridge"
+                )
+            else:
+                message = "The built-in voice server is off."
+            return {**settings.public(), **bridge_status(), "message": message}
+
+        def _people() -> Any:
+            from reachy_mini_conversation_app import faces
+
+            store = faces.get_store(self._instance_path)
+            if store is None:
+                raise JsonRpcError("No app folder to keep people in", reason="faces_unavailable")
+            return store
+
+        def _faces_status() -> dict[str, object]:
+            from reachy_mini_conversation_app import faces
+
+            watcher = getattr(self.handler, "_face_watcher", None)
+            if not isinstance(watcher, faces.FaceWatcher):
+                watcher = None
+            return {
+                "enabled": config.FACES_ENABLED,
+                "models_ready": faces.models_ready(self._instance_path),
+                "watching": watcher is not None and watcher.error is None,
+                "error": watcher.error if watcher is not None else None,
+            }
+
+        async def _rpc_faces_status(_params: dict[str, object]) -> dict[str, object]:
+            return _faces_status()
+
+        async def _rpc_faces_set_enabled(params: dict[str, object]) -> dict[str, object]:
+            enabled = params.get("enabled")
+            if not isinstance(enabled, bool):
+                raise JsonRpcError("enabled must be a boolean", reason="invalid_params", code=-32602)
+            # The tools and the camera watcher are set up with each conversation: reconnect it.
+            message = self._apply_setting_with_restart(AppSettings(faces_enabled=enabled), "faces")
+            return {**_faces_status(), "enabled": enabled, "message": message}
+
+        async def _rpc_faces_list(_params: dict[str, object]) -> dict[str, object]:
+            store = _people()
+            return {"people": [p.public() for p in store.all()], **_faces_status()}
+
+        async def _rpc_faces_update(params: dict[str, object]) -> dict[str, object]:
+            person_id = params.get("id")
+            if not isinstance(person_id, str):
+                raise JsonRpcError("id must be a string", reason="invalid_params", code=-32602)
+            name = params.get("name")
+            details = params.get("details")
+            if details is not None and not (isinstance(details, list) and all(isinstance(d, str) for d in details)):
+                raise JsonRpcError("details must be a list of strings", reason="invalid_params", code=-32602)
+            person = _people().update(
+                person_id,
+                name=name if isinstance(name, str) else None,
+                details=details,
+            )
+            if person is None:
+                raise JsonRpcError("No such person", reason="not_found")
+            return {"person": person.public()}
+
+        async def _rpc_faces_forget(params: dict[str, object]) -> dict[str, object]:
+            store = _people()
+            if params.get("all") is True:
+                return {"forgotten": store.forget_all()}
+            person_id = params.get("id")
+            if not isinstance(person_id, str) or not store.forget(person_id):
+                raise JsonRpcError("No such person", reason="not_found")
+            return {"forgotten": 1}
+
+        def _watcher() -> Any:
+            from reachy_mini_conversation_app import faces
+
+            watcher = getattr(self.handler, "_face_watcher", None)
+            if not isinstance(watcher, faces.FaceWatcher):
+                raise JsonRpcError("Face recognition isn't watching right now", reason="faces_not_watching")
+            return watcher
+
+        async def _rpc_faces_photo(_params: dict[str, object]) -> dict[str, object]:
+            # Studio does the face work on its own computer: the robot only takes the photo.
+            import base64
+
+            _watcher()
+            media = self.handler.deps.reachy_mini.media
+            jpeg = await asyncio.to_thread(media.get_frame_jpeg)
+            if jpeg is None:
+                raise JsonRpcError("The camera gave no picture", reason="no_frame")
+            return {"jpeg": base64.b64encode(jpeg).decode("ascii")}
+
+        async def _rpc_faces_seen(params: dict[str, object]) -> dict[str, object]:
+            raw = params.get("faces")
+            if not isinstance(raw, list):
+                raise JsonRpcError("faces must be a list", reason="invalid_params", code=-32602)
+            found = []
+            for item in raw:
+                box = item.get("box") if isinstance(item, dict) else None
+                fp = item.get("faceprint") if isinstance(item, dict) else None
+                if not (isinstance(box, list) and len(box) == 4 and isinstance(fp, list) and len(fp) == 128):
+                    raise JsonRpcError(
+                        "each face needs a box (4 numbers) and a faceprint (128)", reason="invalid_params", code=-32602
+                    )
+                found.append((tuple(float(v) for v in box), np.asarray(fp, dtype=np.float32)))
+            watcher = _watcher()
+            await asyncio.to_thread(watcher.seen_by_studio, found)
+            return {"ok": True}
+
+        rpc.register("faces.photo", _rpc_faces_photo)
+        rpc.register("faces.seen", _rpc_faces_seen)
+        rpc.register("faces.status", _rpc_faces_status)
+        rpc.register("faces.set_enabled", _rpc_faces_set_enabled)
+        rpc.register("faces.list", _rpc_faces_list)
+        rpc.register("faces.update", _rpc_faces_update)
+        rpc.register("faces.forget", _rpc_faces_forget)
         rpc.register("speech.config", _rpc_speech_config)
+        rpc.register("bridge.get", _rpc_bridge_get)
+        rpc.register("bridge.set", _rpc_bridge_set)
+        rpc.register("voice.set_speed", _rpc_voice_set_speed)
         rpc.register("gestures.set_enabled", _rpc_gestures_set_enabled)
         rpc.register("gestures.set_level", _rpc_gestures_set_level)
         rpc.mount(settings_app)
