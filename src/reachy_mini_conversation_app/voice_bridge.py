@@ -51,6 +51,8 @@ MIN_UTTERANCE_SAMPLES = 4800  # shorter sounds are not sent for recognition
 MAX_UTTERANCE_SAMPLES = SAMPLE_RATE * 30
 MAX_HISTORY_ITEMS = 60
 MAX_IMAGES = 2
+PLAYBACK_DELAY_S = 0.3  # from sending audio to it coming out of the speaker
+ECHO_TAIL_S = 0.6  # the room's echo after Reachy stops
 HTTP_TIMEOUT = httpx.Timeout(120.0, connect=10.0)
 
 # Realtime voice names some clients send by default, mapped to similar Kokoro voices.
@@ -394,6 +396,8 @@ class Session:
         self._turn_task: asyncio.Task[None] | None = None
         self._response_task: asyncio.Task[None] | None = None
         self._response_id: str | None = None
+        # Until when Reachy's own voice is coming out of its speaker (monotonic seconds).
+        self._playing_until = 0.0
 
     async def send(self, event: dict[str, Any]) -> None:
         """Send one server event."""
@@ -499,6 +503,11 @@ class Session:
         if pcm.size == 0:
             return
         self._audio_ms += int(pcm.size * 1000 / SAMPLE_RATE)
+        if not self._speaking and time.monotonic() < self._playing_until + ECHO_TAIL_S:
+            # Reachy is talking: its microphone hears its own voice, which must not count as
+            # someone talking (it would stop Reachy mid-sentence). Listening resumes after it.
+            self._pre_roll = np.empty(0, dtype=np.int16)
+            return
         if self._vad is None:
             self._vad = self._vad_factory()
         speaking = bool(self._vad.process(pcm, SAMPLE_RATE))
@@ -594,6 +603,7 @@ class Session:
             await task
         except (asyncio.CancelledError, Exception):
             pass
+        self._playing_until = 0.0  # the app stops playing a cancelled reply
         await self.send({"type": "response.done", "response": self._response_json(response_id, "cancelled")})
 
     @staticmethod
@@ -713,6 +723,8 @@ class Session:
                 logger.warning("Voice failed: %s", exc)
                 await self.error(f"The voice server failed: {exc}")
                 continue
+            now = time.monotonic()
+            self._playing_until = max(now + PLAYBACK_DELAY_S, self._playing_until) + audio.size / SAMPLE_RATE
             for start in range(0, audio.size, AUDIO_CHUNK_SAMPLES):
                 chunk = audio[start : start + AUDIO_CHUNK_SAMPLES]
                 await self.send(
@@ -756,6 +768,13 @@ class Session:
     def _messages(self, options: dict[str, Any]) -> list[dict[str, Any]]:
         """Return the conversation as chat messages for the AI model."""
         system = self.instructions
+        name = _robot_name()
+        if name and name.casefold() != "reachy":
+            system = (
+                f"{system}\n\nYour name is {name}. Wherever these instructions call you Reachy, that is only "
+                f"the kind of robot you are (a Reachy Mini): your own name is {name}. Introduce yourself as "
+                f"{name}, and answer to {name}."
+            )
         if isinstance(options.get("instructions"), str) and options["instructions"].strip():
             system = f"{system}\n\n{options['instructions']}" if system else options["instructions"]
         messages: list[dict[str, Any]] = [{"role": "system", "content": system}] if system else []
@@ -799,14 +818,20 @@ class Session:
         return _drop_unanswered_tool_calls(messages)
 
 
-def _name_hint() -> str:
-    """Return the robot's name, so speech recognition spells it right (name mode listens for it)."""
+def _robot_name() -> str:
+    """Return the name the robot answers to (name mode's name), or "" if unknown."""
     try:
         from reachy_mini_conversation_app.name_mode import settings_from_env
 
-        return f"{settings_from_env().name}."
+        return str(settings_from_env().name or "")
     except Exception:  # noqa: BLE001 - only a hint
         return ""
+
+
+def _name_hint() -> str:
+    """Return the robot's name, so speech recognition spells it right (name mode listens for it)."""
+    name = _robot_name()
+    return f"{name}." if name else ""
 
 
 def _has_image(item: dict[str, Any]) -> bool:

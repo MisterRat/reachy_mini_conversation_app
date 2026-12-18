@@ -301,3 +301,36 @@ async def test_speech_recognition_gets_the_name_as_a_spelling_hint(monkeypatch: 
         backends = vb.Backends(_settings(), client)
         assert await backends.transcribe(np.zeros(16000, dtype=np.int16), None, vb._name_hint()) == "Gemma, hi"
     assert b'name="prompt"' in sent[0] and b"Gemma." in sent[0]
+
+
+@pytest.mark.asyncio
+async def test_reachy_does_not_hear_itself(monkeypatch: pytest.MonkeyPatch) -> None:
+    """While Reachy's voice plays, the microphone picking it up isn't taken for someone talking."""
+    sent: list[dict[str, Any]] = []
+
+    async def send(event: dict[str, Any]) -> None:
+        sent.append(event)
+
+    session = vb.Session(send, vb.Backends(_settings()), LoudVAD)
+    clock = [100.0]
+    monkeypatch.setattr(vb.time, "monotonic", lambda: clock[0])
+    session._playing_until = 103.0  # Reachy is speaking for three more seconds
+    await session.handle({"type": "input_audio_buffer.append", "audio": _pcm(3000, 0.2)})
+    assert not [e for e in sent if e["type"] == "input_audio_buffer.speech_started"]
+    clock[0] = 104.0  # it finished: someone talking now is heard
+    await session.handle({"type": "input_audio_buffer.append", "audio": _pcm(3000, 0.2)})
+    assert [e for e in sent if e["type"] == "input_audio_buffer.speech_started"]
+
+
+def test_the_ai_is_told_its_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With a name of its own (name mode), the AI model knows it: it isn't "Reachy" to the people around it."""
+
+    async def send(_e: dict[str, Any]) -> None:
+        pass
+
+    monkeypatch.setenv("REACHY_MINI_NAME", "Gemma")
+    session = vb.Session(send, vb.Backends(_settings()), LoudVAD)
+    session.instructions = "You are a friendly robot."
+    assert "Your name is Gemma" in session._messages({})[0]["content"]
+    monkeypatch.delenv("REACHY_MINI_NAME")
+    assert "Your name is" not in session._messages({})[0]["content"]
