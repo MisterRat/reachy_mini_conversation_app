@@ -51,6 +51,8 @@ MIN_UTTERANCE_SAMPLES = 4800  # shorter sounds are not sent for recognition
 MAX_UTTERANCE_SAMPLES = SAMPLE_RATE * 30
 MAX_HISTORY_ITEMS = 60
 MAX_IMAGES = 2
+LEAD_SILENCE_S = 0.25  # before a reply's first word, while the speaker starts
+TAIL_SILENCE_S = 0.3  # after its last word
 PLAYBACK_DELAY_S = 0.3  # from sending audio to it coming out of the speaker
 ECHO_TAIL_S = 0.6  # the room's echo after Reachy stops
 HTTP_TIMEOUT = httpx.Timeout(120.0, connect=10.0)
@@ -707,15 +709,19 @@ class Session:
         self, queue: asyncio.Queue[str | None], response_id: str, item_id: str, voice: str, spoken: list[str]
     ) -> None:
         """Voice each sentence in order: its text first, then its audio (the app times gestures that way)."""
+        base = {"response_id": response_id, "item_id": item_id, "output_index": 0, "content_index": 0}
+        first = True
         while True:
             sentence = await queue.get()
             if sentence is None:
+                if not first:
+                    # A little silence after the last word, so the speaker doesn't clip it.
+                    await self.send({"type": "response.output_audio.delta", **base, "delta": _silence(TAIL_SILENCE_S)})
                 return
             text = speakable(sentence)
             if not text:
                 continue
             spoken.append(text)
-            base = {"response_id": response_id, "item_id": item_id, "output_index": 0, "content_index": 0}
             await self.send({"type": "response.output_audio_transcript.delta", **base, "delta": text + " "})
             try:
                 audio = await self.backends.speak(text, voice, self.speed)
@@ -723,6 +729,10 @@ class Session:
                 logger.warning("Voice failed: %s", exc)
                 await self.error(f"The voice server failed: {exc}")
                 continue
+            if first:
+                # The speaker takes a moment to start: lead in with silence so the first word isn't lost.
+                audio = np.concatenate((np.zeros(int(LEAD_SILENCE_S * SAMPLE_RATE), dtype=np.int16), audio))
+                first = False
             now = time.monotonic()
             self._playing_until = max(now + PLAYBACK_DELAY_S, self._playing_until) + audio.size / SAMPLE_RATE
             for start in range(0, audio.size, AUDIO_CHUNK_SAMPLES):
@@ -816,6 +826,11 @@ class Session:
                     {"role": "tool", "tool_call_id": item.get("call_id"), "content": str(item.get("output") or "")}
                 )
         return _drop_unanswered_tool_calls(messages)
+
+
+def _silence(seconds: float) -> str:
+    """Return *seconds* of silence as an output_audio.delta payload."""
+    return base64.b64encode(np.zeros(int(seconds * SAMPLE_RATE), dtype=np.int16).tobytes()).decode()
 
 
 def _robot_name() -> str:
