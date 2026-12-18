@@ -226,7 +226,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
         self._last_response_rejected: bool = False
         self._turn_user_done_at: float | None = None
         self._turn_response_created_at: float | None = None
-        self._name_gate = NameGate(name_mode_settings())
+        self._name_gate = NameGate(name_mode_settings(), speaking_until=self._audio_ends_at)
         self._turn_first_audio_at: float | None = None
         self._startup_greeting_sent = False
         self._in_flight_tool_calls: set[str] = set()
@@ -497,6 +497,12 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
             logger.warning("Response still being generated after %.0f s; not waiting any longer", timeout)
             return
         await super().finish_speaking(max(0.0, deadline - time.monotonic()))
+
+    def _audio_ends_at(self) -> float:
+        """Return when the audio queued so far finishes playing (now while it is still being queued)."""
+        if self.playback_pending_frames > 0:
+            return time.monotonic()
+        return float(self.playback_until)
 
     def _resolve_backend_voice(
         self,

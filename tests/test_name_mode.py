@@ -223,3 +223,21 @@ def test_a_name_heard_without_its_final_a() -> None:
     assert name_heard("hey gemma", "Gemma")
     assert not name_heard("good morning", "Gemma")
     assert not name_heard("lunar eclipse", "Luna")
+
+
+def test_the_follow_up_time_starts_when_the_robot_stops_talking() -> None:
+    """A reply is made long before it has been heard: the window counts from the end of the audio."""
+    now = [0.0]
+    audio_ends = [0.0]
+    gate = name_mode.NameGate(
+        name_mode.NameModeSettings(enabled=True, name="Gemma", follow_up_s=10.0),
+        clock=lambda: now[0],
+        speaking_until=lambda: audio_ends[0],
+    )
+    gate.reply_started()
+    gate.reply_finished()  # the reply is made at 0 s...
+    audio_ends[0] = 20.0  # ...but takes 20 s to say
+    now[0] = 25.0
+    assert gate.should_answer("is that it?")
+    now[0] = 31.0
+    assert not gate.should_answer("is that it?")
