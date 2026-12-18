@@ -1304,6 +1304,36 @@ async def test_run_session_response_lifecycle_toggles_done_event(monkeypatch: An
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("spoke", [False, True])
+async def test_a_reply_that_only_moves_still_gets_a_spoken_answer(monkeypatch: Any, spoke: bool) -> None:
+    """An AI that answers with only an expression and no words is asked once for the words."""
+    events = [
+        _FakeEvent("response.created"),
+        _FakeEvent(
+            "response.function_call_arguments.done",
+            response_id="response-1",
+            name="play_emotion",
+            arguments='{"emotion": "happy"}',
+            call_id="call-1",
+        ),
+    ]
+    if spoke:
+        events.append(_FakeEvent("response.output_audio.delta", delta=""))
+    events.append(_FakeEvent("response.done"))
+    handler = _session_handler(monkeypatch, tuple(events))
+    monkeypatch.setattr(type(handler.tool_manager), "start_tool", AsyncMock())
+    monkeypatch.setattr(
+        hf_mod.core_tools, "get_tools", lambda: {"play_emotion": SimpleNamespace(needs_response=False)}
+    )
+    create = AsyncMock()
+    monkeypatch.setattr(handler, "_safe_response_create", create)
+
+    await handler._run_realtime_session()
+
+    assert create.await_count == (0 if spoke else 1)
+
+
+@pytest.mark.asyncio
 async def test_applying_a_personality_drops_the_manual_voice(monkeypatch: pytest.MonkeyPatch) -> None:
     """A voice picked from Settings must not follow you into the next personality."""
     handler = _plain_handler()

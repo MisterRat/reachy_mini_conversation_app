@@ -231,6 +231,11 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
         self._startup_greeting_sent = False
         self._in_flight_tool_calls: set[str] = set()
         self._tool_batch_needs_response = False
+        # Whether the reply in progress said anything. A model that answers with only
+        # a tool call (an expression, say) and no words still owes the user an answer.
+        self._reply_spoke = False
+        self._reply_answers_later = False  # a tool it called speaks its result when done
+        self._asked_to_speak = False
         self._local_vad: SileroVAD | None = None
         self._local_speech = False
         self._server_speech = False
@@ -1404,6 +1409,8 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
 
                     if event.type == "response.created":
                         self._active_response_id = event.response.id
+                        self._reply_spoke = False
+                        self._reply_answers_later = False
                         self._playback_interrupted = False
                         self._mark_activity("response_created")
                         self._name_gate.reply_started()
@@ -1433,6 +1440,15 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                         # Resume tracking for responses that emit no audio (text-only / tool-only).
                         self.deps.movement_manager.set_speaking(False)
                         self._start_loading_gestures()
+                        if (
+                            not self._reply_spoke
+                            and not self._reply_answers_later
+                            and self._tool_call_response_id == event.response.id
+                            and not self._asked_to_speak
+                        ):
+                            self._asked_to_speak = True  # once per turn: never a loop of silent replies
+                            # Only a tool call (an expression, say), no words: ask for the spoken answer.
+                            await self._safe_response_create()
                         self._name_gate.reply_finished()
                         self._response_done_event.set()
                         self._response_started_or_rejected_event.set()
@@ -1485,6 +1501,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                         self._turn_first_audio_at = None
                         self._in_flight_tool_calls.clear()
                         self._tool_batch_needs_response = False
+                        self._asked_to_speak = False
 
                         await self.output_queue.put(AdditionalOutputs({"role": "user", "content": transcript}))
                         self._emit_transcript("user", transcript, True)
@@ -1518,6 +1535,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                     if event.type == "response.output_audio.delta":
                         if event.response_id in self._discarded_response_ids:
                             continue
+                        self._reply_spoke = True
                         self._audio_response_id = event.response_id
                         decoded_pcm_bytes = base64.b64decode(event.delta)
                         decoded_pcm = np.frombuffer(decoded_pcm_bytes, dtype=np.int16).reshape(1, -1)
@@ -1574,6 +1592,9 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                             continue
 
                         self._in_flight_tool_calls.add(call_id)
+                        called = core_tools.get_tools().get(tool_name)
+                        if called is None or called.needs_response:
+                            self._reply_answers_later = True
                         background_tool = await self.tool_manager.start_tool(
                             call_id=call_id,
                             tool_call_routine=ToolCallRoutine(
