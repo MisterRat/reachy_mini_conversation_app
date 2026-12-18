@@ -292,6 +292,7 @@ class MovementManager:
         self.idle_inactivity_delay = 0.3  # seconds (Pollen's robot software)
         # Breathing and the antennas follow the robot's idle settings (Studio).
         self.robot_idle = RobotIdle()
+        self._last_engaged = self._now()  # someone talked to Reachy, or it moved for a reason
         self.target_frequency = CONTROL_LOOP_FREQUENCY_HZ
         self.target_period = 1.0 / self.target_frequency
 
@@ -452,6 +453,7 @@ class MovementManager:
             self.state.update_activity()
         elif command == "set_listening":
             desired_state = bool(payload)
+            self._last_engaged = self._now()
             now = self._now()
             if self._is_listening == desired_state:
                 return
@@ -533,19 +535,30 @@ class MovementManager:
                     self._blend = (move, clone_full_body_pose(self.state.last_primary_pose))
                 # Any real move cancels breathing mode flag
                 self._breathing_active = isinstance(self.state.current_move, BreathingMove)
+                if not self._breathing_active:
+                    self._last_engaged = self._now()
                 logger.debug(f"Starting new move, duration: {self.state.current_move.duration}s")
 
     def _manage_breathing(self, current_time: float) -> None:
         """Manage automatic breathing when idle."""
         choice = self.robot_idle.choice
-        if not choice.breathes:
-            if isinstance(self.state.current_move, BreathingMove):
-                # Idle behaviours were switched off: stop where it is.
-                self.state.current_move = None
-                self.state.move_start_time = None
-                self._breathing_active = False
+        # While the app is listening for you the antennas sway, idle behaviours on or not
+        # (it shows Reachy is awake), but only for the idle time limit after the last use.
+        limit_s = choice.time_limit_min * 60
+        quiet_too_long = bool(limit_s) and current_time - self._last_engaged >= limit_s
+        if quiet_too_long and not self._breathing_active:
             return
-        delay = choice.start_after_s if choice.start_after_s is not None else self.idle_inactivity_delay
+        if quiet_too_long and isinstance(self.state.current_move, BreathingMove):
+            self.state.current_move = None  # the time limit: rest until Reachy is used again
+            self.state.move_start_time = None
+            self._breathing_active = False
+            return
+        breathe = choice.breathes and choice.breathing
+        delay = (
+            choice.start_after_s
+            if choice.breathes and choice.start_after_s is not None
+            else self.idle_inactivity_delay
+        )
         if (
             self.state.current_move is None
             and not self.move_queue
@@ -567,8 +580,8 @@ class MovementManager:
                         interpolation_start_pose=current_head_pose,
                         interpolation_start_antennas=current_antennas,
                         interpolation_duration=1.0,
-                        breathe=choice.breathing,
-                        sway_antennas=choice.antennas,
+                        breathe=breathe,
+                        sway_antennas=True,
                     )
                     self.move_queue.append(breathing_move)
                     logger.debug("Started breathing after %.1fs of inactivity", idle_for)

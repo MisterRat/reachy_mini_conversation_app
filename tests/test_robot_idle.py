@@ -1,6 +1,7 @@
 """The app's own idle behaviour follows the robot's idle settings (Studio, Idle behaviours)."""
 
 from __future__ import annotations
+from typing import Any
 from unittest.mock import MagicMock
 
 import httpx
@@ -72,3 +73,29 @@ def test_the_app_never_plays_idle_moves_against_the_robots_settings() -> None:
     handler.deps = MagicMock()
     handler.deps.movement_manager.robot_idle.choice = robot_idle.IdleChoice(enabled=False)
     assert ConversationHandler._idle_moves_allowed(handler) is False
+
+
+def _manager(choice: robot_idle.IdleChoice) -> object:
+    from reachy_mini_conversation_app.moves import MovementManager
+
+    robot = MagicMock()
+    robot.get_current_joint_positions.return_value = (None, (0.0, 0.0))
+    robot.get_current_head_pose.return_value = np.eye(4, dtype=np.float32)
+    manager = MovementManager(robot)
+    manager.robot_idle._choice = choice
+    return manager
+
+
+def test_antennas_sway_while_listening_with_idle_off_until_the_time_limit() -> None:
+    """Idle off: the antennas still sway while the app listens, the head doesn't breathe, and it rests at the limit."""
+    manager: Any = _manager(robot_idle.IdleChoice(enabled=False, time_limit_min=30))
+    start = manager._last_engaged
+    manager._manage_breathing(start + 1)
+    move = manager.move_queue[-1]
+    assert move.antenna_sway_amplitude > 0 and move.breathing_z_amplitude == 0
+
+    manager.state.current_move = manager.move_queue.popleft()
+    manager._manage_breathing(start + 30 * 60 + 1)
+    assert manager.state.current_move is None and not manager.move_queue
+    manager._manage_breathing(start + 30 * 60 + 2)
+    assert not manager.move_queue  # stays still until Reachy is used again

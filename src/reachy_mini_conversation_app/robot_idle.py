@@ -31,6 +31,7 @@ class IdleChoice:
     antennas: bool = True
     moves: bool = True
     start_after_s: float | None = None  # None: the app's own timing
+    time_limit_min: float = 0.0  # 0: no limit
 
     @classmethod
     def from_robot(cls, settings: dict[str, object]) -> "IdleChoice":
@@ -42,6 +43,7 @@ class IdleChoice:
             antennas=bool(settings.get("antennas", True)),
             moves=bool(settings.get("moves", False)),
             start_after_s=float(after) if isinstance(after, (int, float)) else None,
+            time_limit_min=float(settings.get("time_limit_min") or 0),  # type: ignore[arg-type]
         )
 
     @property
