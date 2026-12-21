@@ -368,3 +368,17 @@ def test_what_was_heard_can_be_kept_to_check_the_mic(tmp_path: Path) -> None:
     entry = json.loads((tmp_path / "heard.jsonl").read_text().splitlines()[-1])
     assert entry["text"] == "Hello Gemma" and entry["seconds"] == 1.0
     assert -8 < entry["peak_db"] < -4 and entry["average_db"] < entry["peak_db"]
+
+
+def test_recordings_older_than_a_day_are_deleted(tmp_path: Path) -> None:
+    """Recordings are for checking the mic: none is kept past 24 hours, and their notes go with them."""
+    import os
+    import time
+
+    pcm = np.zeros(1600, dtype=np.int16)
+    vb.save_heard(tmp_path, pcm, "old one", "20261201-100000-aaaa")
+    two_days = time.time() - 48 * 3600
+    os.utime(tmp_path / "20261201-100000-aaaa.wav", (two_days, two_days))
+    vb.save_heard(tmp_path, pcm, "new one", "20261221-100000-bbbb")
+    assert [p.name for p in tmp_path.glob("*.wav")] == ["20261221-100000-bbbb.wav"]
+    assert "old one" not in (tmp_path / "heard.jsonl").read_text()

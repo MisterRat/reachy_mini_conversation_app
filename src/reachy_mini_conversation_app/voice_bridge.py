@@ -171,6 +171,7 @@ def update_bridge_settings(instance_path: str | Path | None, changes: dict[str, 
 
 
 HEARD_KEEP = 10  # sound files kept
+HEARD_KEEP_S = 24 * 3600  # and none older than a day
 
 
 def level_db(pcm: NDArray[np.int16]) -> tuple[float, float]:
@@ -200,7 +201,26 @@ def save_heard(folder: Path, pcm: NDArray[np.int16], text: str, stamp: str) -> P
         f.write(json.dumps(entry) + "\n")
     for old in sorted(folder.glob("*.wav"))[:-HEARD_KEEP]:
         old.unlink(missing_ok=True)
+    prune_heard(folder)
     return path
+
+
+def prune_heard(folder: Path, now: float | None = None) -> None:
+    """Delete recordings (and their notes) older than 24 hours: they are for checking the mic, not keeping."""
+    cutoff = (time.time() if now is None else now) - HEARD_KEEP_S
+    for wav in folder.glob("*.wav"):
+        try:
+            if wav.stat().st_mtime < cutoff:
+                wav.unlink()
+        except OSError:
+            pass
+    index = folder / "heard.jsonl"
+    if index.is_file():
+        names = {p.name for p in folder.glob("*.wav")}
+        kept = [
+            line for line in index.read_text(encoding="utf-8").splitlines() if any(f'"{n}"' in line for n in names)
+        ]
+        index.write_text("".join(f"{line}\n" for line in kept), encoding="utf-8")
 
 
 def pcm_to_wav(pcm: NDArray[np.int16], rate: int = SAMPLE_RATE) -> bytes:
@@ -1036,8 +1056,11 @@ def apply_bridge(instance_path: str | Path | None) -> str | None:
             _running = None
         if not settings.enabled:
             return None
-        if settings.save_heard and instance_path is not None:
-            settings = replace(settings, heard_dir=str(Path(instance_path) / "heard"))
+        heard = Path(instance_path) / "heard" if instance_path is not None else None
+        if heard is not None and heard.is_dir():
+            prune_heard(heard)  # recordings older than a day go, whether recording is on or not
+        if settings.save_heard and heard is not None:
+            settings = replace(settings, heard_dir=str(heard))
         bridge = VoiceBridge(settings)
         _running = bridge
         bridge.start()
