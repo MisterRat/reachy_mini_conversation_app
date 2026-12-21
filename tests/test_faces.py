@@ -86,6 +86,8 @@ def test_new_people_are_greeted_then_remembered_then_recognised(tmp_path: Path) 
     watcher.check({"seed": None})
     clock[0] += faces.REGREET_AFTER_S + 1
     watcher.check({"seed": 5})
+    clock[0] += 1
+    watcher.check({"seed": 5})  # two photos agree before Reachy is sure
     assert "Sam is in front of you" in told[-1] and "plays guitar" in told[-1] and "Rex" in told[-1]
     count = len(told)
     clock[0] += 5
@@ -153,3 +155,72 @@ def test_after_learning_a_name_reachy_keeps_getting_to_know_them(tmp_path: Path)
     assert person is not None and "get to know them" in faces.known_prompt(person)
     full = watcher.store.update(person.id, add_details=["teacher", "likes jazz", "lives nearby"])
     assert full is not None and "get to know" not in faces.known_prompt(full)
+
+
+def _blend(a: int, b: int, w: float) -> np.ndarray:
+    v = (1 - w) * _unit(a) + w * _unit(b)
+    return (v / np.linalg.norm(v)).astype(np.float32)
+
+
+def test_one_lucky_photo_is_not_a_greeting(tmp_path: Path) -> None:
+    """A single photo that happens to match isn't enough: two of the last three must agree."""
+    told: list[str] = []
+    store = faces.PeopleStore(tmp_path / "people.json")
+    store.add("Gemma", [], [_unit(1), _unit(1)])
+    watcher = faces.FaceWatcher(FakeEngine, store, lambda: None, told.append, clock=lambda: 0.0)  # type: ignore[arg-type]
+    watcher._judge(_unit(1), 1.0)
+    assert told == []
+    watcher._judge(_unit(1), 2.0)
+    assert "Gemma is in front of you" in told[-1]
+
+
+def test_maybe_known_waits_before_calling_someone_new(tmp_path: Path) -> None:
+    """Someone who looks a bit like a known person isn't greeted as new at once, but is in the end."""
+    told: list[str] = []
+    store = faces.PeopleStore(tmp_path / "people.json")
+    store.add("Gemma", [], [_unit(1)])
+    watcher = faces.FaceWatcher(FakeEngine, store, lambda: None, told.append, clock=lambda: 0.0)  # type: ignore[arg-type]
+    unsure = _blend(1, 2, 0.82)
+    score = float(unsure @ _unit(1))
+    assert faces.UNSURE_BELOW <= score < faces.MATCH_THRESHOLD
+    for t in range(faces.UNSURE_FOR):
+        watcher._judge(unsure, float(t))
+    assert told == []
+    for t in range(faces.STRANGER_FRAMES + 1):
+        watcher._judge(unsure, 10.0 + t)
+    assert told == [faces.STRANGER_PROMPT]
+
+
+def test_taken_for_someone_else_saves_a_new_person(tmp_path: Path) -> None:
+    """Greeted as Gemma but they say they're Kiva: Kiva is saved, Gemma keeps her name."""
+    store = faces.PeopleStore(tmp_path / "people.json")
+    store.add("Gemma", ["likes tea"], [_unit(1)])
+    watcher = faces.FaceWatcher(FakeEngine, store, lambda: None, lambda _m: None, clock=lambda: 0.0)  # type: ignore[arg-type]
+    for t in range(2):
+        watcher._judge(_unit(1), float(t))
+    assert watcher.current is not None and watcher.current.name == "Gemma"
+    result = watcher.remember("Kiva", [])
+    assert result["remembered"] == "Kiva" and not result.get("already_known")
+    assert sorted(p.name for p in store.all()) == ["Gemma", "Kiva"]
+
+
+def test_wrong_name_is_a_rename(tmp_path: Path) -> None:
+    """Greeted as Gemma, and it is the same person with the name misheard: renamed, nothing new."""
+    store = faces.PeopleStore(tmp_path / "people.json")
+    store.add("Gemma", ["likes tea"], [_unit(1)])
+    watcher = faces.FaceWatcher(FakeEngine, store, lambda: None, lambda _m: None, clock=lambda: 0.0)  # type: ignore[arg-type]
+    for t in range(2):
+        watcher._judge(_unit(1), float(t))
+    watcher.remember("Kiva", [], correction=True)
+    assert [(p.name, p.details) for p in store.all()] == [("Kiva", ["likes tea"])]
+
+
+def test_full_faceprints_keep_variety(tmp_path: Path) -> None:
+    """When a person's faceprints are full, a near-duplicate goes, not the odd angle."""
+    store = faces.PeopleStore(tmp_path / "people.json")
+    prints = [_blend(1, 1, 0.0)] * (faces.MAX_FACEPRINTS - 1) + [_blend(1, 3, 0.5)]
+    person = store.add("Gemma", [], prints)
+    store.update(person.id, faceprints=[_unit(1)])
+    kept = np.asarray(store.all()[0].faceprints, dtype=np.float32)
+    assert len(kept) == faces.MAX_FACEPRINTS
+    assert any(float(fp @ _blend(1, 3, 0.5)) > 0.99 for fp in kept)  # the different angle stayed

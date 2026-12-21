@@ -18,7 +18,7 @@ class RememberPerson(Tool):
     """Save the person in front of you so you recognise them next time: their name and the basics you learned (who they are, how they know people here, what they like)."""
 
     name = "remember_person"
-    description = "Save the person in front of you so you recognise them next time: their name and the basics you learned (who they are, how they know people here, what they like). Call it as soon as you know their name, also for someone you were told is new."
+    description = "Save the person in front of you so you recognise them next time: their name and the basics you learned (who they are, how they know people here, what they like). Call it as soon as you know their name, also for someone you were told is new, and when you took someone for the wrong person."
     parameters_schema = {
         "type": "object",
         "properties": {
@@ -26,6 +26,10 @@ class RememberPerson(Tool):
             "details": {
                 "type": "string",
                 "description": "What you learned about them, as short facts separated by semicolons (may be empty).",
+            },
+            "same_person": {
+                "type": "boolean",
+                "description": "Only when you greeted them by another name: true if it IS that person and you just had the name wrong (it is renamed); false (default) if they are someone else.",
             },
         },
         "required": ["name"],
@@ -37,5 +41,7 @@ class RememberPerson(Tool):
         logger.info("Tool call: remember_person")
         if faces is None:
             return {"error": "Face recognition is off."}
-        result: dict[str, Any] = faces.remember(str(kwargs.get("name") or ""), _facts(kwargs.get("details")))
+        result: dict[str, Any] = faces.remember(
+            str(kwargs.get("name") or ""), _facts(kwargs.get("details")), correction=bool(kwargs.get("same_person"))
+        )
         return result
