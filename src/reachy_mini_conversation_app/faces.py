@@ -424,13 +424,26 @@ class PeopleStore:
 # ---------------------------------------------------------------- watching
 
 
+FEW_DETAILS = 3  # fewer facts than this: Reachy still gets to know the person
+GET_TO_KNOW = (
+    "Now keep the conversation going: make friendly small talk to get to know them, one question at a time "
+    "(what they do, what they enjoy, how they know the people here), and save what you learn with update_person."
+)
+
+
 def known_prompt(person: Person) -> str:
     """Return what the conversation is told when someone known comes into view."""
     about = "; ".join(person.details) if person.details else "nothing yet beyond their name"
+    more = (
+        f" You hardly know {person.name} yet: after the greeting, make friendly small talk to get to know them, "
+        "one question at a time."
+        if len(person.details) < FEW_DETAILS
+        else ""
+    )
     return (
         f"[System event: {person.name} is in front of you; you have met before. What you remember about them: "
-        f"{about}. Greet them by name in a short, natural way, and use what you know when it fits. If you learn "
-        "something new and lasting about them, call update_person.]"
+        f"{about}. Greet them by name in a short, natural way, and use what you know when it fits.{more} If you "
+        "learn something new and lasting about them, call update_person.]"
     )
 
 
@@ -600,14 +613,25 @@ class FaceWatcher:
                 with self._lock:
                     self.current = person
                 self._greeted[person.id] = self._clock()
-                return {"ok": True, "remembered": person.name, "details": person.details, "already_known": True}
+                known: dict[str, Any] = {
+                    "ok": True,
+                    "remembered": person.name,
+                    "details": person.details,
+                    "already_known": True,
+                }
+                if len(person.details) < FEW_DETAILS:
+                    known["next"] = GET_TO_KNOW
+                return known
         person = self.store.add(name, details, prints)
         with self._lock:
             self.current = person
             self._stranger_frames = 0
         self._greeted[person.id] = self._clock()
         logger.info("Face recognition: remembered %s", person.name)
-        return {"ok": True, "remembered": person.name, "details": person.details}
+        new: dict[str, Any] = {"ok": True, "remembered": person.name, "details": person.details}
+        if len(person.details) < FEW_DETAILS:
+            new["next"] = GET_TO_KNOW
+        return new
 
     def add_details(self, details: list[str], name: str | None = None) -> dict[str, Any]:
         """Add what Reachy learned about someone: the person in view, or *name*."""
@@ -622,6 +646,20 @@ class FaceWatcher:
             "person": person.name if person else target.name,
             "details": person.details if person else [],
         }
+
+    def forget_detail(self, query: str, name: str | None = None) -> dict[str, Any]:
+        """Remove what Reachy remembers about someone that contains *query*: the person in view, or *name*."""
+        with self._lock:
+            current = self.current
+        target = self.store.find_by_name(name) if name else current
+        if target is None:
+            return {"error": "I don't know who that is."}
+        q = query.strip().lower()
+        gone = [d for d in target.details if q and q in d.lower()]
+        if not gone:
+            return {"error": f'Nothing about {target.name} matched "{query}"; nothing was forgotten.'}
+        self.store.update(target.id, details=[d for d in target.details if d not in gone])
+        return {"ok": True, "person": target.name, "forgotten": gone}
 
     def forget(self, name: str | None = None) -> dict[str, Any]:
         """Forget the person in view, or *name*, completely."""

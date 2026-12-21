@@ -134,3 +134,22 @@ def test_real_models_load_and_run() -> None:
     face = faces.FoundFace(box=(500.0, 200.0, 200.0, 200.0), landmarks=faces._TEMPLATE * 2 + 500, score=1.0)
     vec = engine.faceprint(frame, face)
     assert vec.shape == (128,) and abs(float(np.linalg.norm(vec)) - 1) < 1e-3
+
+
+def test_after_learning_a_name_reachy_keeps_getting_to_know_them(tmp_path: Path) -> None:
+    """Remembering a name isn't the end of it: Reachy is told to keep chatting while it knows little."""
+    clock = [0.0]
+    watcher = faces.FaceWatcher(
+        FakeEngine,
+        faces.PeopleStore(tmp_path / "people.json"),
+        lambda: None,
+        lambda _t: None,  # type: ignore[arg-type]
+        clock=lambda: clock[0],
+    )
+    watcher.seen_by_studio([((0.0, 0.0, 120.0, 120.0), _unit(3))])
+    result = watcher.remember("Ana", [])
+    assert result["ok"] and "small talk" in result["next"]
+    person = watcher.store.find_by_name("Ana")
+    assert person is not None and "get to know them" in faces.known_prompt(person)
+    full = watcher.store.update(person.id, add_details=["teacher", "likes jazz", "lives nearby"])
+    assert full is not None and "get to know" not in faces.known_prompt(full)
