@@ -4,7 +4,6 @@ import logging
 from pathlib import Path
 
 from reachy_mini_conversation_app.config import HF_SPEECH_LANGUAGES, config, get_default_voice
-from reachy_mini_conversation_app.memory import format_memory_for_prompt
 from reachy_mini_conversation_app.profile_store import (
     DEFAULT_PROFILE_NAME,
     ProfileDefinition,
@@ -66,9 +65,8 @@ def get_session_instructions(instance_path: str | Path | None = None) -> str:
             "whatever language these instructions are written in."
         )
 
-    memory_prompt = format_memory_for_prompt(instance_path)
-    if memory_prompt:
-        return f"{memory_prompt}\n\n{instructions}"
+    # What Reachy remembers is kept with each person (face recognition tells it who
+    # is there, with what it knows about them): no memory about "the user" here.
     return instructions
 
 
