@@ -145,8 +145,11 @@ def answers_to_for(profile: str | None) -> tuple[str, ...]:
     name = canonical_profile_name(profile)
     if name == DEFAULT_PROFILE_NAME:
         return ()
-    folder = config.user_personalities_root() / name.split("/", 1)[-1] if name.startswith(
-        f"{USER_PERSONALITIES_DIRNAME}/") else None
+    folder = (
+        config.user_personalities_root() / name.split("/", 1)[-1]
+        if name.startswith(f"{USER_PERSONALITIES_DIRNAME}/")
+        else None
+    )
     try:
         if folder is not None:
             return read_profile_from_directory(name, folder).answers_to

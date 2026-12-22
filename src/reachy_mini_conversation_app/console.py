@@ -502,9 +502,13 @@ class LocalStream:
         def _ignored(_params: dict[str, Any]) -> dict[str, Any]:
             g = gate()
             profile = canonical_profile_name(app_config.REACHY_MINI_CUSTOM_PROFILE)
-            return {"name": g.settings.name if g else "", "enabled": bool(g and g.enabled),
-                    "personality": profile, "answers_to": list(answers_to_for(profile)),
-                    "ignored": list(reversed(g.ignored)) if g else []}
+            return {
+                "name": g.settings.name if g else "",
+                "enabled": bool(g and g.enabled),
+                "personality": profile,
+                "answers_to": list(answers_to_for(profile)),
+                "ignored": list(reversed(g.ignored)) if g else [],
+            }
 
         # Adding a spelling is a personality change: Studio saves it (its settings file is the master copy).
         rpc.register("name.ignored", _ignored)

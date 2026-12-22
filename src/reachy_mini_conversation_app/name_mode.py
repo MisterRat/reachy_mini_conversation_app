@@ -178,8 +178,9 @@ class NameGate:
         if self.engaged():
             return True
         logger.info("Not answering (no %r, no conversation going): %s", self.settings.name, transcript)
-        self.ignored.append({"text": transcript, "at": time.time(),
-                             "suggestion": suggestion(transcript, self.settings.name)})
+        self.ignored.append(
+            {"text": transcript, "at": time.time(), "suggestion": suggestion(transcript, self.settings.name)}
+        )
         return False
 
     def may_interrupt(self) -> bool:
