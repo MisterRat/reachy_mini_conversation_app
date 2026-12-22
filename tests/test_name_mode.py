@@ -252,3 +252,24 @@ async def test_talk_not_for_reachy_doesnt_make_it_listen(monkeypatch: pytest.Mon
     await handler._run_realtime_session()
 
     assert call(True) not in handler.deps.movement_manager.set_listening.call_args_list
+
+
+def test_other_spellings_from_the_personality() -> None:
+    """A personality's other spellings ("Zoe" for "Zoey") are answered to as well."""
+    from reachy_mini_conversation_app.name_mode import NameGate, NameModeSettings
+
+    spellings: list[str] = []
+    gate = NameGate(NameModeSettings(enabled=True, name="Zoey"), clock=lambda: 0.0, also=lambda: spellings)
+    assert not gate.should_answer("Zoe, how's the weather?")
+    assert gate.ignored[-1]["suggestion"] == "Zoe"  # offered as another spelling
+    spellings.append("Zoe")
+    assert gate.should_answer("Zoe, how's the weather?")
+
+
+def test_suggestions_are_only_names_alike() -> None:
+    """An ordinary sentence offers nothing; the word most like the name is offered."""
+    from reachy_mini_conversation_app.name_mode import suggestion
+
+    assert suggestion("what's the weather for today", "Zoey") is None
+    assert suggestion("hey Bova come here", "Gemma") is None
+    assert suggestion("Kivah are you there", "Kiva") == "Kivah"

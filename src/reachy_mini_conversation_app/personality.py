@@ -18,6 +18,7 @@ from reachy_mini_conversation_app.profile_store import (
     DEFAULT_PROFILE_NAME,
     ProfileFormatError,
     write_profile,
+    clean_answers_to,
     list_profile_names,
     read_profile_from_directory,
     read_packaged_default_profile,
@@ -137,6 +138,23 @@ def delete_personality(name: str) -> bool:
     return True
 
 
+def answers_to_for(profile: str | None) -> tuple[str, ...]:
+    """Return the other spellings *profile* answers to in name-only mode (none if unreadable)."""
+    from reachy_mini_conversation_app.profile_store import canonical_profile_name
+
+    name = canonical_profile_name(profile)
+    if name == DEFAULT_PROFILE_NAME:
+        return ()
+    folder = config.user_personalities_root() / name.split("/", 1)[-1] if name.startswith(
+        f"{USER_PERSONALITIES_DIRNAME}/") else None
+    try:
+        if folder is not None:
+            return read_profile_from_directory(name, folder).answers_to
+    except (FileNotFoundError, ProfileFormatError, OSError):
+        pass
+    return ()
+
+
 def save_user_personality(
     name: str,
     instructions: str,
@@ -145,8 +163,12 @@ def save_user_personality(
     *,
     overwrite: bool = False,
     default_tools: Iterable[str] | None = None,
+    answers_to: Iterable[str] | str | None = None,
 ) -> str:
-    """Save a custom personality with optional authored tool defaults."""
+    """Save a custom personality with optional authored tool defaults.
+
+    ``answers_to``: other spellings it answers to in name-only mode; None keeps what it had.
+    """
     profile_name = name.strip()
     if re.fullmatch(r"[a-zA-Z0-9_-]+", profile_name) is None:
         raise ValueError("Profile names may contain only letters, numbers, dashes, and underscores.")
@@ -167,9 +189,11 @@ def save_user_personality(
             previous_profile = read_profile_from_directory(profile_name, profile_directory)
             profile_tools = previous_profile.default_tools
             hidden = previous_profile.hidden
+            previous_answers: tuple[str, ...] = previous_profile.answers_to
         except FileNotFoundError:
             profile_tools = read_packaged_default_profile().default_tools
             hidden = False
+            previous_answers = ()
         if authored_tools is not None:
             profile_tools = authored_tools
 
@@ -195,6 +219,7 @@ def save_user_personality(
                 greeting=greeting,
                 hidden=hidden,
                 overwrite=overwrite,
+                answers_to=previous_answers if answers_to is None else clean_answers_to(answers_to),
             )
         except OSError:
             try:
