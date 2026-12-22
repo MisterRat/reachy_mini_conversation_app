@@ -49,6 +49,10 @@ MODEL_SHA256 = {
 }
 DETECT_SIZE = 640  # the YuNet model's fixed input
 MATCH_THRESHOLD = 0.363  # SFace cosine similarity for "same person" (OpenCV's value)
+UNSURE_BELOW = 0.25  # between this and MATCH_THRESHOLD: maybe someone known, in poor light; not "new" yet
+VOTES = 3  # who is there is decided over the last few photos...
+VOTES_NEEDED = 2  # ...when at least this many of them agree
+UNSURE_FOR = 4  # photos in a row that are "maybe someone known" before Reachy decides it's someone new
 SAME_STRANGER = 0.30  # looser: consecutive frames of one new face
 MIN_FACE_PX = 60  # smaller faces are too far away to recognise well
 MIN_SCORE = 0.75
@@ -328,16 +332,27 @@ class PeopleStore:
         self._index()
 
     def match(self, faceprint: NDArray[np.float32]) -> tuple[Person | None, float]:
-        """Return the best-matching person (or None below the threshold) and the similarity."""
+        """Return the best-matching person (or None below the threshold) and how well they match.
+
+        A person's score is the mean of their two closest faceprints (one lucky
+        print in odd light doesn't make a match on its own).
+        """
+        person, score = self.closest(faceprint)
+        return (person, score) if person is not None and score >= MATCH_THRESHOLD else (None, score)
+
+    def closest(self, faceprint: NDArray[np.float32]) -> tuple[Person | None, float]:
+        """Return the person who looks most like *faceprint*, however little, and their score."""
         with self._lock:
             if not self._owners:
                 return None, 0.0
             sims = self._matrix @ faceprint
-            best = int(np.argmax(sims))
-            score = float(sims[best])
-            if score < MATCH_THRESHOLD:
-                return None, score
-            return self._people[self._owners[best]], score
+            best_id, best = None, -1.0
+            for pid in dict.fromkeys(self._owners):
+                mine = np.sort(sims[[i for i, o in enumerate(self._owners) if o == pid]])[::-1]
+                score = float(mine[:2].mean()) if len(mine) > 1 else float(mine[0])
+                if score > best:
+                    best_id, best = pid, score
+            return (self._people[best_id] if best_id else None), best
 
     def all(self) -> list[Person]:
         """Return everyone, most recently seen first."""
@@ -381,6 +396,7 @@ class PeopleStore:
         add_details: list[str] | None = None,
         details: list[str] | None = None,
         faceprints: list[NDArray[np.float32]] | None = None,
+        replace_faceprints: list[list[float]] | None = None,
         seen: bool = False,
     ) -> Person | None:
         """Change someone: name, details (added to, or replaced), more faceprints, seen now."""
@@ -395,9 +411,16 @@ class PeopleStore:
             for d in add_details or []:
                 if d.strip() and d.strip() not in person.details:
                     person.details.append(d.strip())
+            if replace_faceprints is not None:
+                person.faceprints = [list(fp) for fp in replace_faceprints]
             for fp in faceprints or []:
                 person.faceprints.append([round(float(x), 5) for x in fp])
-            person.faceprints = person.faceprints[-MAX_FACEPRINTS:]
+            while len(person.faceprints) > MAX_FACEPRINTS:
+                # Full: drop the print most like the others, so a spread of angles and light is kept.
+                arr = np.asarray(person.faceprints, dtype=np.float32)
+                sims = arr @ arr.T
+                np.fill_diagonal(sims, 0)
+                person.faceprints.pop(int(np.argmax(sims.sum(axis=1)[:-1])))  # never the newest
             if seen:
                 person.last_seen = time.time()
                 person.times_seen += 1
@@ -481,6 +504,8 @@ class FaceWatcher:
         self._lock = threading.Lock()
         self.current: Person | None = None
         self._recent: deque[NDArray[np.float32]] = deque(maxlen=8)  # faceprints of the face in view now
+        self._votes: deque[str | None] = deque(maxlen=VOTES)  # who each recent photo showed (None: unknown)
+        self._unsure = 0
         self._stranger_frames = 0
         self._stranger_greeted_at = -math.inf
         self._last_face_at = -math.inf
@@ -549,14 +574,24 @@ class FaceWatcher:
                 with self._lock:
                     self.current = None
                     self._recent.clear()
+                    self._votes.clear()
+                    self._unsure = 0
                     self._stranger_frames = 0
             return
         self._last_face_at = now
-        person, score = self.store.match(fp)
-        if person is not None:
-            self._on_known(person, fp, score, now)
-        else:
-            self._on_unknown(fp, now)
+        person, score = self.store.closest(fp)
+        sure = person is not None and score >= MATCH_THRESHOLD
+        logger.debug("Face: closest %s (%.2f)", person.name if person else "nobody", score)
+        self._votes.append(person.id if sure and person is not None else None)
+        if sure and person is not None:
+            self._unsure = 0
+            if self._votes.count(person.id) >= VOTES_NEEDED or (self.current and self.current.id == person.id):
+                self._on_known(person, fp, score, now)
+            return
+        if person is not None and score >= UNSURE_BELOW and self._unsure < UNSURE_FOR:
+            self._unsure += 1
+            return  # perhaps someone known, in poor light or at an angle: neither greeted nor "new" yet
+        self._on_unknown(fp, now)  # (_unsure stays used up until they're recognised or gone)
 
     def _on_known(self, person: Person, fp: NDArray[np.float32], score: float, now: float) -> None:
         with self._lock:
@@ -567,13 +602,13 @@ class FaceWatcher:
             self._recent.append(fp)
             self._stranger_frames = 0
         # A middling match is a new angle or new light: worth keeping, so the next one is surer.
-        extra = [fp] if score < 0.6 and len(person.faceprints) < MAX_FACEPRINTS else None
+        extra = [fp] if score < 0.6 else None  # when full, the most repetitive print makes room
         last = self._greeted.get(person.id, -math.inf)
         greet = now - last > REGREET_AFTER_S
         updated = self.store.update(person.id, faceprints=extra, seen=greet) or person
         if greet:
             self._greeted[person.id] = now
-            logger.info("Face recognition: %s is here", updated.name)
+            logger.info("Face recognition: %s is here (match %.2f)", updated.name, score)
             self._notify(known_prompt(updated))
 
     def _on_unknown(self, fp: NDArray[np.float32], now: float) -> None:
@@ -594,8 +629,13 @@ class FaceWatcher:
 
     # ---------------------------------------------------------- used by the tools
 
-    def remember(self, name: str, details: list[str]) -> dict[str, Any]:
-        """Save the person in front of Reachy now (or add to them, if that name is already known)."""
+    def remember(self, name: str, details: list[str], correction: bool = False) -> dict[str, Any]:
+        """Save the person in front of Reachy now (or add to them, if that name is already known).
+
+        If Reachy took them for someone else (it recognised "Bob" but they say they're
+        Ana), *correction* says whether Bob's name was simply wrong (rename Bob) or Ana
+        is another person (their face goes to Ana, new or known, not to Bob).
+        """
         name = name.strip()
         if not name:
             return {"error": "A name is needed."}
@@ -604,6 +644,10 @@ class FaceWatcher:
             current = self.current
         if not prints:
             return {"error": "Nobody is in front of the camera right now; ask them to look at Reachy."}
+        if current is not None and current.name.casefold() != name.casefold() and not correction:
+            # Taken for the wrong person: this face belongs to *name*, not to current.
+            self._take_back(current, prints)
+            current = None
         target = current or self.store.find_by_name(name)
         if target is not None:
             person = self.store.update(
@@ -632,6 +676,14 @@ class FaceWatcher:
         if len(person.details) < FEW_DETAILS:
             new["next"] = GET_TO_KNOW
         return new
+
+    def _take_back(self, wrong: Person, prints: list[NDArray[np.float32]]) -> None:
+        """Remove from *wrong* the faceprints that were really someone else's."""
+        mine = [fp for fp in wrong.faceprints if not any(float(np.dot(fp, p)) > 0.98 for p in prints)]
+        if len(mine) < len(wrong.faceprints) and mine:
+            self.store.update(wrong.id, replace_faceprints=mine)
+        with self._lock:
+            self.current = None
 
     def add_details(self, details: list[str], name: str | None = None) -> dict[str, Any]:
         """Add what Reachy learned about someone: the person in view, or *name*."""
