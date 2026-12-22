@@ -55,6 +55,7 @@ from reachy_mini_conversation_app.gestures import (
 from reachy_mini_conversation_app.name_mode import NameGate
 from reachy_mini_conversation_app.name_mode import settings_from_env as name_mode_settings
 from reachy_mini_conversation_app.streaming import AdditionalOutputs, audio_to_int16
+from reachy_mini_conversation_app.personality import answers_to_for
 from reachy_mini_conversation_app.audio.local_vad import SileroVAD
 from reachy_mini_conversation_app.tools.core_tools import (
     ACCESSORY_PERSONALITY_TOOL_NAME,
@@ -226,7 +227,11 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
         self._last_response_rejected: bool = False
         self._turn_user_done_at: float | None = None
         self._turn_response_created_at: float | None = None
-        self._name_gate = NameGate(name_mode_settings(), speaking_until=self._audio_ends_at)
+        self._name_gate = NameGate(
+            name_mode_settings(),
+            speaking_until=self._audio_ends_at,
+            also=lambda: answers_to_for(config.REACHY_MINI_CUSTOM_PROFILE),
+        )
         self._turn_first_audio_at: float | None = None
         self._startup_greeting_sent = False
         self._in_flight_tool_calls: set[str] = set()

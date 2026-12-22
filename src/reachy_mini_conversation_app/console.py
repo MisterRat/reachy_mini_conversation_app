@@ -490,6 +490,29 @@ class LocalStream:
         """Set how readily the robot gestures, for this run and the next ones; the next sentence uses it."""
         self._save_settings(AppSettings(gestures_level=level))
 
+    def _register_name_methods(self, rpc: Any) -> None:
+        """name.ignored: the sentences it didn't answer for want of its name, with a spelling to offer."""
+        from reachy_mini_conversation_app.config import config as app_config
+        from reachy_mini_conversation_app.personality import answers_to_for
+        from reachy_mini_conversation_app.profile_store import canonical_profile_name
+
+        def gate() -> Any:
+            return getattr(self.handler, "_name_gate", None)
+
+        def _ignored(_params: dict[str, Any]) -> dict[str, Any]:
+            g = gate()
+            profile = canonical_profile_name(app_config.REACHY_MINI_CUSTOM_PROFILE)
+            return {
+                "name": g.settings.name if g else "",
+                "enabled": bool(g and g.enabled),
+                "personality": profile,
+                "answers_to": list(answers_to_for(profile)),
+                "ignored": list(reversed(g.ignored)) if g else [],
+            }
+
+        # Adding a spelling is a personality change: Studio saves it (its settings file is the master copy).
+        rpc.register("name.ignored", _ignored)
+
     def _set_language(self, language: str, scope: LanguageScope) -> str:
         """Save the conversation language for the active personality or all of them, then reconnect."""
         if scope == "profile":
@@ -1024,6 +1047,11 @@ class LocalStream:
             )
         except Exception:
             logger.exception("Failed to register memory methods; memory settings will be unavailable")
+
+        try:
+            self._register_name_methods(rpc)
+        except Exception:
+            logger.exception("Failed to register name methods")
 
         try:
             register_language_methods(rpc, set_language=self._set_language)

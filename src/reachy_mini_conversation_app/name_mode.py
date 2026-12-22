@@ -11,14 +11,18 @@ robot neither gets an answer nor cuts the robot off mid-sentence.
 
 The name is matched forgivingly, the way speech recognition spells it:
 "Reachy", "Richie", "Ritchie", "Reachie", "Reechy" all count for "Reachy".
+Each personality can add other spellings it answers to (``answers_to`` in its
+profile: "Zoe" for "Zoey"), and the sentences it didn't answer for want of
+its name are kept (the last few) so Studio can offer to add one.
 """
 
 import os
 import re
 import time
 import logging
+from collections import deque
 from dataclasses import dataclass
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from openai.types.realtime.realtime_audio_input_turn_detection_param import ServerVad
 
@@ -70,6 +74,36 @@ def _words(text: str) -> list[str]:
     return [w.lower() for w in _WORD.findall(text)]
 
 
+def heard_any(transcript: str, name: str, also: Sequence[str] = ()) -> bool:
+    """Return True when ``transcript`` contains ``name`` or one of the personality's other spellings."""
+    return any(name_heard(transcript, n) for n in (name, *also) if n.strip())
+
+
+def suggestion(transcript: str, name: str) -> str | None:
+    """Return the word in *transcript* most like *name* (to offer as another spelling), or None.
+
+    Compared by how they sound (see _sound_key) and how they're spelled; a word
+    has to be fairly close to be offered, so ordinary words aren't.
+    """
+    from difflib import SequenceMatcher
+
+    target = "".join(_words(name))
+    if not target:
+        return None
+    best, score = None, 0.0
+    for w in set(_WORD.findall(transcript)):
+        lw = w.lower()
+        if len(lw) < 2 or lw == target:
+            continue
+        a, b = _sound_key(lw), _sound_key(target)
+        if a[:1] != b[:1]:
+            continue  # names are heard wrong in the middle and the end, rarely at the start
+        s = max(SequenceMatcher(None, a, b).ratio(), SequenceMatcher(None, lw, target).ratio())
+        if s > score:
+            best, score = w, s
+    return best if score >= 0.6 else None
+
+
 def name_heard(transcript: str, name: str) -> bool:
     """Return True when ``transcript`` contains ``name``, allowing for how speech recognition spells it."""
     wanted = _words(name)
@@ -97,6 +131,7 @@ class NameGate:
         settings: NameModeSettings,
         clock: Callable[[], float] = time.monotonic,
         speaking_until: Callable[[], float] | None = None,
+        also: Callable[[], Sequence[str]] | None = None,
     ) -> None:
         """Start with no conversation going.
 
@@ -106,6 +141,9 @@ class NameGate:
         """
         self.settings = settings
         self._clock = clock
+        self._also = also or (lambda: ())
+        #: The last sentences not answered for want of the name (shown in Studio, to add a spelling).
+        self.ignored: deque[dict[str, object]] = deque(maxlen=10)
         self._speaking_until = speaking_until
         self._replying = False
         self._replied = False
@@ -131,11 +169,18 @@ class NameGate:
         """Return True when the robot should answer this sentence (always, with the mode off)."""
         if not self.enabled:
             return True
-        if name_heard(transcript, self.settings.name):
+        try:
+            also = list(self._also())
+        except Exception:  # noqa: BLE001 - a bad personality file never stops the robot listening
+            also = []
+        if heard_any(transcript, self.settings.name, also):
             return True
         if self.engaged():
             return True
         logger.info("Not answering (no %r, no conversation going): %s", self.settings.name, transcript)
+        self.ignored.append(
+            {"text": transcript, "at": time.time(), "suggestion": suggestion(transcript, self.settings.name)}
+        )
         return False
 
     def may_interrupt(self) -> bool:
