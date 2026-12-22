@@ -9,6 +9,8 @@ import onnxruntime as ort
 from numpy.typing import NDArray
 from huggingface_hub import cached_assets_path
 
+from reachy_mini_conversation_app.local_first import seed_bundled_vad_model
+
 
 logger = logging.getLogger(__name__)
 _MODEL_REVISION = "7e30209a3e901f9842f81b225f3e93d8199902b1"
@@ -35,6 +37,7 @@ class SileroVAD:
     def __init__(self) -> None:
         """Download or reuse the cached Silero model and load it with a single CPU thread."""
         model_directory = cached_assets_path("reachy_mini_conversation_app", "silero-vad", _MODEL_REVISION)
+        seed_bundled_vad_model(model_directory, {name: checksum for name, (_, checksum) in _MODEL_FILES.items()})
         with httpx.Client(follow_redirects=True, timeout=30.0) as client:
             for filename, (upstream_path, checksum) in _MODEL_FILES.items():
                 cached_file = model_directory / filename
