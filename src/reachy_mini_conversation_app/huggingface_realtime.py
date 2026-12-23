@@ -1493,6 +1493,8 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
 
                         current_partial = "".join(input_transcript.deltas)
                         sequence_counter = len(input_transcript.deltas) - 1
+                        if self._name_gate.hears_name(current_partial):
+                            self._set_busy(True)  # it heard its name: both antennas, at once
 
                         await self._cancel_partial_transcript_task()
 

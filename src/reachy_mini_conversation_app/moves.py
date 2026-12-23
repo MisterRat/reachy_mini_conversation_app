@@ -18,7 +18,7 @@ Units and frames
 - Antennas and `body_yaw` are in radians.
 
 Safety
-- Listening freezes antennas, then blends them back on unfreeze.
+- The antennas keep moving while you talk: listening doesn't freeze them.
 - While listening, a pose left behind by a cut-off move glides slowly back to rest (`SettleMove`).
 - Interpolations and blends are used to avoid jumps at all times.
 - `set_target` errors are rate-limited in logs.
@@ -408,8 +408,6 @@ class MovementManager:
         """Enable or disable listening mode without touching shared state directly.
 
         While listening:
-        - Antenna positions are frozen at the last commanded values.
-        - Blending is reset so that upon unfreezing the antennas return smoothly.
         - Idle breathing is suppressed.
 
         Thread-safe: the change is posted to the worker command queue.
@@ -505,17 +503,7 @@ class MovementManager:
                 return
 
             self._is_listening = desired_state
-            self._last_listening_blend_time = now
-            if desired_state:
-                # Freeze: snapshot current commanded antennas and reset blend
-                self._listening_antennas = (
-                    float(self._last_commanded_pose[1][0]),
-                    float(self._last_commanded_pose[1][1]),
-                )
-                self._antenna_unfreeze_blend = 0.0
-            else:
-                # Unfreeze: restart blending from frozen pose
-                self._antenna_unfreeze_blend = 0.0
+            self._last_listening_blend_time = now  # the antennas aren't frozen: nothing to blend back
             self.state.update_activity()
         elif command == "set_head_tracking":
             enabled = bool(payload)
@@ -714,9 +702,13 @@ class MovementManager:
         self._manage_listening_settle(current_time)
 
     def _calculate_blended_antennas(self, target_antennas: Tuple[float, float]) -> Tuple[float, float]:
-        """Blend target antennas with listening freeze state and update blending."""
+        """Blend target antennas with listening freeze state and update blending.
+
+        Listening no longer freezes them (they kept still while you talked, which looked
+        unresponsive), so this only finishes a blend already under way.
+        """
         now = self._now()
-        listening = self._is_listening
+        listening = False
         listening_antennas = self._listening_antennas
         blend = self._antenna_unfreeze_blend
         blend_duration = self._antenna_blend_duration
