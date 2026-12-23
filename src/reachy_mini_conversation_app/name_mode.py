@@ -165,6 +165,16 @@ class NameGate:
             return now < self._speaking_until() + self.settings.follow_up_s
         return False
 
+    def hears_name(self, partial: str) -> bool:
+        """Whether a sentence still being spoken already has the name in it (or another spelling of it)."""
+        if not self.enabled:
+            return False
+        try:
+            also = list(self._also())
+        except Exception:  # noqa: BLE001 - a bad personality file never stops the robot listening
+            also = []
+        return heard_any(partial, self.settings.name, also)
+
     def should_answer(self, transcript: str) -> bool:
         """Return True when the robot should answer this sentence (always, with the mode off)."""
         if not self.enabled:

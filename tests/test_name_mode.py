@@ -282,3 +282,13 @@ def test_other_spellings_are_her_name_to_the_model() -> None:
     note = other_spellings_note(("Zoe", "Zoee"), name="Zoey")
     assert '"Zoe", "Zoee"' in note and "(Zoey)" in note
     assert "never correct" in note
+
+
+def test_hears_the_name_while_it_is_still_being_said() -> None:
+    """Part of a sentence with the name (or another spelling) is enough to show it heard."""
+    gate = NameGate(NameModeSettings(enabled=True, name="Zoey"), clock=lambda: 0.0, also=lambda: ["Zoe"])
+    assert gate.hears_name("hey Zoe")
+    assert gate.hears_name("Zoey, what")
+    assert not gate.hears_name("what's the")
+    off = NameGate(NameModeSettings(enabled=False, name="Zoey"), clock=lambda: 0.0)
+    assert not off.hears_name("Zoey")
