@@ -12,7 +12,7 @@ files, so updates from Pollen merge cleanly. Offline mode is on unless `REACHY_M
 
 | Pollen's app | this fork |
 |---|---|
-| voice through Pollen's session server on Hugging Face (sends your HF token and the robot's hardware ID) | your own [speech-to-speech](https://github.com/huggingface/speech-to-speech) server, default `ws://127.0.0.1:8765/v1/realtime` |
+| voice through Pollen's session server on Hugging Face (sends your HF token and the robot's hardware ID) | the built-in voice bridge with your own OpenAI-compatible servers (below), or your own [speech-to-speech](https://github.com/huggingface/speech-to-speech) server, default `ws://127.0.0.1:8765/v1/realtime` |
 | web search, weather and Pollen-docs tools on Pollen's Hugging Face Spaces (a search sends what was asked) | skipped unless `REACHY_MINI_POLLEN_CLOUD_TOOLS=1` |
 | `get_time` looks up your timezone from your public IP (`ipwho.is`) | the robot's own timezone |
 | Silero speech-detection model downloaded from GitHub on first use | shipped in the package (checked against Pollen's pinned SHA-256) |
@@ -20,7 +20,37 @@ files, so updates from Pollen merge cleanly. Offline mode is on unless `REACHY_M
 | settings page open to every device on the network | other devices need the robot's access token (`Authorization: Bearer`, `X-Reachy-Token`, or open `…/?token=<token>` once); the robot itself never does |
 
 These are defaults: a value you set in the environment, the instance `.env` or the settings
-page wins. Choosing *Built-in server* in the settings page goes back to Pollen's server.
+page wins. Choosing *Built-in server* in the app's own settings page goes back to Pollen's server
+(not the same as Studio's *Built in* voice, which is the voice bridge below).
+
+## Voice bridge: your own servers, no speech-to-speech server needed
+
+Off until chosen (Studio: *Reachy's voice → Built in*; `voice_bridge.py`, settings in
+`voice_bridge.json` in the app's folder). The bridge runs inside the app on the robot and does the
+voice server's job, handing each step to servers you choose, all plain OpenAI-compatible HTTP:
+
+```
+microphone → speech detection (Silero, on the robot)
+           → speech recognition  POST <speech recognition>/audio/transcriptions
+           → AI model and tools  POST <AI model>/chat/completions (streamed)
+           → voice               POST <speech>/audio/speech (with speed)
+           → speaker
+```
+
+Speech recognition and speech fall back to the AI model's server when left empty. Any voice name
+is passed on as written (Kokoro mixes such as `af_bella(.5)+af_sky(.5)` included). Nothing is
+contacted but the addresses you set. Keeping the last few things heard as sound files (to check the
+microphone) is off by default; at most 10 are kept, none older than 24 hours.
+
+## People Reachy knows
+
+Off by default (`faces.py`). While Reachy talks on its own, it takes a photo every 3 seconds (the
+camera never streams for this), finds faces (YuNet) and works out a faceprint (SFace): 128 numbers,
+never a picture. Someone known gets greeted by name; someone new gets a hello, an introduction and
+some small talk, and the AI saves what it learned with `remember_person`. Everything Reachy
+remembers belongs to a person, in `faces/people.json` in the app's folder, readable only by the
+app. While Studio runs, it does the face work on its own computer and the robot only takes the
+photo.
 
 ## Web search and weather, from servers you choose
 
@@ -52,6 +82,17 @@ an answer nor cuts it off mid-sentence; the person it's talking with still can.
 It uses the voice server's `create_response: false`: the server transcribes each sentence and
 waits; the app asks for an answer only when it should. Sentences it doesn't answer stay in the
 conversation as context.
+
+**Other spellings.** Each personality can list other ways speech recognition writes the name
+(`answers_to` in its `profile.md`, for example `answers_to = ["Zoe", "Zoee"]` for Zoey). Reachy
+answers to those too, and the AI is told they are its name, so it never corrects anyone. The
+sentences it didn't answer (the last 10) are listed by `name.ignored`, each with a spelling to offer
+when a word sounds like the name; Studio shows them with a button to add it. Profiles with
+`answers_to` need this version of the app: older ones refuse the field.
+
+**The antennas show what Reachy is doing:** one at a time while it listens, both together as soon
+as it hears its name (partway through the sentence) and while it works on an answer, until it
+starts speaking.
 
 ## Checked on every change
 
