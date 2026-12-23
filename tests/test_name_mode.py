@@ -273,3 +273,12 @@ def test_suggestions_are_only_names_alike() -> None:
     assert suggestion("what's the weather for today", "Zoey") is None
     assert suggestion("hey Bova come here", "Gemma") is None
     assert suggestion("Kivah are you there", "Kiva") == "Kivah"
+
+
+def test_other_spellings_are_her_name_to_the_model() -> None:
+    """The model is told the other spellings are its name, so it doesn't correct anyone."""
+    from reachy_mini_conversation_app.prompts import other_spellings_note
+
+    note = other_spellings_note(("Zoe", "Zoee"), name="Zoey")
+    assert '"Zoe", "Zoee"' in note and "(Zoey)" in note
+    assert "never correct" in note
