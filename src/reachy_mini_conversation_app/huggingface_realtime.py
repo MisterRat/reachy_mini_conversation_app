@@ -52,7 +52,10 @@ from reachy_mini_conversation_app.gestures import (
     prepare_gesture_session,
     fetch_optimized_model_in_background,
 )
+from reachy_mini_conversation_app.name_mode import NameGate
+from reachy_mini_conversation_app.name_mode import settings_from_env as name_mode_settings
 from reachy_mini_conversation_app.streaming import AdditionalOutputs, audio_to_int16
+from reachy_mini_conversation_app.personality import answers_to_for
 from reachy_mini_conversation_app.audio.local_vad import SileroVAD
 from reachy_mini_conversation_app.tools.core_tools import (
     ACCESSORY_PERSONALITY_TOOL_NAME,
@@ -118,6 +121,9 @@ class HFNativeRateAudioPCM(TypedDict):
 
     type: Literal["audio/pcm"]
     rate: None
+
+
+BRIDGE_ECHO_TAIL_S = 0.5  # the room's echo after Reachy stops (built-in voice server only)
 
 
 def _native_rate_audio_pcm() -> HFNativeRateAudioPCM:
@@ -221,10 +227,20 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
         self._last_response_rejected: bool = False
         self._turn_user_done_at: float | None = None
         self._turn_response_created_at: float | None = None
+        self._name_gate = NameGate(
+            name_mode_settings(),
+            speaking_until=self._audio_ends_at,
+            also=lambda: answers_to_for(config.REACHY_MINI_CUSTOM_PROFILE),
+        )
         self._turn_first_audio_at: float | None = None
         self._startup_greeting_sent = False
         self._in_flight_tool_calls: set[str] = set()
         self._tool_batch_needs_response = False
+        # Whether the reply in progress said anything. A model that answers with only
+        # a tool call (an expression, say) and no words still owes the user an answer.
+        self._reply_spoke = False
+        self._reply_answers_later = False  # a tool it called speaks its result when done
+        self._asked_to_speak = False
         self._local_vad: SileroVAD | None = None
         self._local_speech = False
         self._server_speech = False
@@ -356,6 +372,12 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
             self._pending_gesture.cancel()
         self.deps.movement_manager.cancel_gesture()
         self._gesture_ends_at = 0.0
+
+    def _set_busy(self, busy: bool) -> None:
+        """Both antennas sway while Reachy works on an answer; one while it only listens."""
+        set_busy = getattr(self.deps.movement_manager, "set_busy", None)
+        if callable(set_busy):
+            set_busy(busy)
 
     def _set_listening(self, *, local: bool | None = None, server: bool | None = None) -> None:
         if local is not None:
@@ -492,6 +514,12 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
             return
         await super().finish_speaking(max(0.0, deadline - time.monotonic()))
 
+    def _audio_ends_at(self) -> float:
+        """Return when the audio queued so far finishes playing (now while it is still being queued)."""
+        if self.playback_pending_frames > 0:
+            return time.monotonic()
+        return float(self.playback_until)
+
     def _resolve_backend_voice(
         self,
         voice: str | None,
@@ -509,6 +537,14 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
         normalized_voice = voice_by_lowercase.get(voice_value.lower())
         if normalized_voice is not None:
             return normalized_voice
+        # Your own voice server knows its own voices (and mixes, e.g. Kokoro's
+        # "af_bella(.1)+zf_xiaoni(.9)"): pass them on as written.
+        try:
+            own_server = get_hf_connection_selection().mode == HF_LOCAL_CONNECTION_MODE
+        except RuntimeError:
+            own_server = False
+        if own_server:
+            return voice_value
 
         if voice:
             logger.warning(
@@ -533,11 +569,12 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                         model="gpt-4o-transcribe",
                         language=get_session_language(),
                     ),
-                    turn_detection=ServerVad(type="server_vad", interrupt_response=True),
+                    turn_detection=self._name_gate.server_vad(ServerVad(type="server_vad", interrupt_response=True)),
                 ),
                 output=RealtimeAudioConfigOutputParam(
                     format=_native_rate_audio_pcm(),  # type: ignore[typeddict-item]
                     voice=self.get_current_voice(),
+                    speed=config.VOICE_SPEED,
                 ),
             ),
             tools=to_realtime_tools_config(tool_specs),
@@ -575,6 +612,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                         audio=RealtimeAudioConfigParam(
                             output=RealtimeAudioConfigOutputParam(
                                 voice=resolved_voice,
+                                speed=config.VOICE_SPEED,
                             ),
                         ),
                     ),
@@ -584,6 +622,27 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                 logger.warning("Failed to update live session for voice change: %s", e)
                 return "Voice change failed. Will take effect on next connection."
         return "Voice changed. Will take effect on next connection."
+
+    async def change_speed(self, speed: float) -> str:
+        """Change how fast the voice speaks (config.VOICE_SPEED is already set), live when possible."""
+        if self.connection is not None:
+            try:
+                await self.connection.session.update(
+                    session=RealtimeSessionCreateRequestParam(
+                        type="realtime",
+                        audio=RealtimeAudioConfigParam(
+                            output=RealtimeAudioConfigOutputParam(
+                                voice=self.get_current_voice(),
+                                speed=speed,
+                            ),
+                        ),
+                    ),
+                )
+                return f"Voice speed {speed:g}x."
+            except Exception as e:
+                logger.warning("Failed to update live session for speed change: %s", e)
+                return "Saved. The new speed starts with the next conversation."
+        return f"Voice speed {speed:g}x, from the next conversation."
 
     def get_current_voice(self) -> str:
         """Return the voice currently selected for this handler."""
@@ -664,6 +723,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                         audio=RealtimeAudioConfigParam(
                             output=RealtimeAudioConfigOutputParam(
                                 voice=voice,
+                                speed=config.VOICE_SPEED,
                             ),
                         ),
                     ),
@@ -686,6 +746,42 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
         return "Applied personality. Will take effect on next connection."
 
     # ── NFC / RFID event injection methods ───────────────────────────────────
+
+    def _start_faces(self) -> None:
+        """Start face recognition for this session, when it is on and the camera may be used."""
+        from reachy_mini_conversation_app import faces
+
+        self._face_watcher: faces.FaceWatcher | None = getattr(self, "_face_watcher", None)
+        if self._face_watcher is not None or not config.FACES_ENABLED:
+            return
+        if not self.deps.camera_enabled:
+            logger.info("Face recognition is on but the camera is off: not watching")
+            return
+        folder = faces.models_dir(self.instance_path)
+        store = faces.get_store(self.instance_path)
+        if folder is None or store is None or not faces.models_ready(self.instance_path):
+            logger.warning("Face recognition is on but its models aren't on the robot (Studio copies them)")
+            return
+        loop = asyncio.get_running_loop()
+
+        def notify(text: str) -> None:
+            # From the watcher's thread: queue the event on the conversation's loop.
+            asyncio.run_coroutine_threadsafe(self._inject_system_event(text), loop)
+
+        watcher = faces.FaceWatcher(
+            lambda: faces.FaceEngine(folder), store, self.deps.reachy_mini.media.get_frame, notify
+        )
+        self._face_watcher = watcher
+        self.deps.faces = watcher
+        watcher.start()
+
+    def _stop_faces(self) -> None:
+        """Stop face recognition with the session."""
+        watcher = getattr(self, "_face_watcher", None)
+        if watcher is not None:
+            watcher.stop()
+        self._face_watcher = None
+        self.deps.faces = None
 
     async def _inject_system_event(self, text: str, response: dict[str, Any] | None = None) -> None:
         """Tell the model about an NFC event and ask it to respond."""
@@ -1226,6 +1322,8 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
             ):
                 self._tool_batch_needs_response = True
 
+            if not self._in_flight_tool_calls and self._active_response_id is None:
+                self._set_busy(self._tool_batch_needs_response)  # answering the result, or done
             # Parallel tool calls in one turn: respond once every result is in, not per tool.
             if self._tool_batch_needs_response and not self._in_flight_tool_calls:
                 self._tool_batch_needs_response = False
@@ -1281,6 +1379,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                 pass
 
             response_sender_task: asyncio.Task[None] | None = None
+            self._start_faces()
             try:
                 # Start the background tool manager
                 self.tool_manager.start_up(tool_callbacks=[self._handle_tool_result])
@@ -1296,13 +1395,22 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                         self._turn_user_done_at = None
                         self._turn_response_created_at = None
                         self._turn_first_audio_at = None
-                        await self._interrupt_playback()
-                        self._set_listening(server=True)
+                        if not self._name_gate.enabled:
+                            await self._interrupt_playback()
+                        elif self._name_gate.may_interrupt():
+                            # The server doesn't cancel by itself in name mode.
+                            await self._interrupt_playback(cancel_response_id=self._active_response_id)
+                        if not self._name_gate.enabled or self._name_gate.engaged():
+                            # In name mode, talk around Reachy (or the TV) isn't for it until it hears its
+                            # name: it doesn't stop and "listen" to every voice, which jerks it about.
+                            self._set_listening(server=True)
                         logger.debug("User speech started")
 
                     if event.type == "input_audio_buffer.speech_stopped":
                         self._mark_activity("user_speech_stopped")
                         self._set_listening(server=False)
+                        if not self._name_gate.enabled or self._name_gate.engaged():
+                            self._set_busy(True)  # working out what was said
                         logger.debug("User speech stopped - server will auto-commit with VAD")
 
                     if event.type == "response.output_audio.done":
@@ -1319,8 +1427,12 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
 
                     if event.type == "response.created":
                         self._active_response_id = event.response.id
+                        self._set_busy(True)
+                        self._reply_spoke = False
+                        self._reply_answers_later = False
                         self._playback_interrupted = False
                         self._mark_activity("response_created")
+                        self._name_gate.reply_started()
                         self.deps.movement_manager.set_speaking(True)
                         self._response_done_event.clear()
                         self._response_started_or_rejected_event.set()
@@ -1347,6 +1459,18 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                         # Resume tracking for responses that emit no audio (text-only / tool-only).
                         self.deps.movement_manager.set_speaking(False)
                         self._start_loading_gestures()
+                        if not self._in_flight_tool_calls:
+                            self._set_busy(False)
+                        if (
+                            not self._reply_spoke
+                            and not self._reply_answers_later
+                            and self._tool_call_response_id == event.response.id
+                            and not self._asked_to_speak
+                        ):
+                            self._asked_to_speak = True  # once per turn: never a loop of silent replies
+                            # Only a tool call (an expression, say), no words: ask for the spoken answer.
+                            await self._safe_response_create()
+                        self._name_gate.reply_finished()
                         self._response_done_event.set()
                         self._response_started_or_rejected_event.set()
                         if self._nfc_transition and not self._nfc_speech_done_event.is_set():
@@ -1369,6 +1493,8 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
 
                         current_partial = "".join(input_transcript.deltas)
                         sequence_counter = len(input_transcript.deltas) - 1
+                        if self._name_gate.hears_name(current_partial):
+                            self._set_busy(True)  # it heard its name: both antennas, at once
 
                         await self._cancel_partial_transcript_task()
 
@@ -1390,17 +1516,24 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                         if not transcript:
                             logger.debug("Ignoring empty user transcript")
                             continue
+                        if not self._name_gate.should_answer(transcript):
+                            self._set_busy(False)
+                            continue
+                        self._set_busy(True)
 
                         self._turn_user_done_at = time.perf_counter()
                         self._turn_response_created_at = None
                         self._turn_first_audio_at = None
                         self._in_flight_tool_calls.clear()
                         self._tool_batch_needs_response = False
+                        self._asked_to_speak = False
 
                         await self.output_queue.put(AdditionalOutputs({"role": "user", "content": transcript}))
                         self._emit_transcript("user", transcript, True)
                         self._turn_had_reaction = False
                         self._play_gesture(transcript, "react")
+                        if self._name_gate.enabled:
+                            await self._safe_response_create()
 
                     if event.type == "response.output_audio_transcript.delta":
                         # A reply that moves the robot through a tool gets no gesture on top.
@@ -1427,6 +1560,8 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                     if event.type == "response.output_audio.delta":
                         if event.response_id in self._discarded_response_ids:
                             continue
+                        self._reply_spoke = True
+                        self._set_busy(False)  # talking now
                         self._audio_response_id = event.response_id
                         decoded_pcm_bytes = base64.b64decode(event.delta)
                         decoded_pcm = np.frombuffer(decoded_pcm_bytes, dtype=np.int16).reshape(1, -1)
@@ -1483,6 +1618,9 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                             continue
 
                         self._in_flight_tool_calls.add(call_id)
+                        called = core_tools.get_tools().get(tool_name)
+                        if called is None or called.needs_response:
+                            self._reply_answers_later = True
                         background_tool = await self.tool_manager.start_tool(
                             call_id=call_id,
                             tool_call_routine=ToolCallRoutine(
@@ -1537,6 +1675,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                                 AdditionalOutputs({"role": "assistant", "content": f"[error] {msg}"})
                             )
             finally:
+                self._stop_faces()
                 self.connection = None
                 self._reset_listening()
                 self._active_response_id = None
@@ -1569,6 +1708,12 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
         if self._finishing_speech:
             # Neither server VAD nor local barge-in gets to hear anything.
             return
+        if getattr(self, "_via_bridge", False) and (
+            self.playback_pending_frames > 0 or self.playback_until + BRIDGE_ECHO_TAIL_S > time.monotonic()
+        ):
+            # The built-in voice server: while Reachy's own voice plays, the microphone mostly hears that,
+            # and it would stop the reply. Listening resumes once the speaker has really finished.
+            return
 
         # Reshape if needed
         if audio_frame.ndim == 2:
@@ -1597,7 +1742,9 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
             except Exception as e:
                 logger.debug("Dropping audio frame: connection not ready (%s)", e)
 
-        if self._local_vad is not None:
+        # Through the built-in voice bridge the bridge already runs speech detection on
+        # this audio (and tells us when someone talks): don't run a second detector.
+        if self._local_vad is not None and not getattr(self, "_via_bridge", False):
             if self._local_speech_timeout is not None:
                 self._local_speech_timeout.cancel()
                 self._local_speech_timeout = None
@@ -1610,6 +1757,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                 and not self._playback_interrupted
                 and self._audio_response_id is not None
                 and (self.playback_until > received_at or self.playback_pending_frames > 0)
+                and self._name_gate.may_interrupt()
             )
             try:
                 # Inline: ~2 ms per 32 ms chunk, cheaper than a thread hop on every frame.
@@ -1619,7 +1767,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                 self._local_vad = None
                 self.paced_playback = False
                 local_speech = False
-            self._set_listening(local=local_speech)
+            self._set_listening(local=local_speech and (not self._name_gate.enabled or self._name_gate.engaged()))
             if self.paced_playback and self._local_vad is not None and not self._playback_interrupted:
                 # Only duck: stopping waits for server VAD, so loud background speech cannot drop the turn.
                 self.playback_gain = 0.25 if detect_barge_in and self._local_vad.barge_in_candidate else 1.0
@@ -1678,6 +1826,9 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
             )
             self._realtime_connect_query = connect_query
             logger.info("Using direct Hugging Face realtime endpoint %s", direct_realtime_url)
+            from reachy_mini_conversation_app.voice_bridge import bridge_status
+
+            self._via_bridge = bool(bridge_status()["running"]) and "127.0.0.1" in direct_realtime_url
             return client
 
         session_url = connection_selection.session_url

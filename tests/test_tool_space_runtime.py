@@ -162,11 +162,11 @@ def test_initialize_tools_warns_when_enabled_tool_missing_from_manifest(
     assert SEARCH_TOOL_ID not in core_tools_mod.ALL_TOOLS
 
 
-def test_initialize_tools_respects_empty_profile_tool_defaults(
+def test_a_profile_with_no_authored_tools_still_gets_every_tool(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A strict profile with no authored tools should not inherit another profile's tools."""
+    """Personalities change how Reachy talks, not what it can do."""
     monkeypatch.chdir(tmp_path)
     external_profiles_root = tmp_path / "external_profiles"
     profile_dir = external_profiles_root / "inherit_default"
@@ -180,7 +180,7 @@ def test_initialize_tools_respects_empty_profile_tool_defaults(
     core_tools_mod = _reload_core_tools()
     core_tools_mod.initialize_tools()
 
-    assert "dance" not in core_tools_mod.ALL_TOOLS
+    assert "dance" in core_tools_mod.ALL_TOOLS
 
 
 def test_initialize_tools_loads_the_core_time_tool_for_a_profile_saved_with_the_time_space(
