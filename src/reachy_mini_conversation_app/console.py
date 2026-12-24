@@ -958,6 +958,9 @@ class LocalStream:
             import base64
 
             _watcher()
+            listening = self.handler.deps.listening
+            if listening is not None and listening.paused:
+                raise JsonRpcError("Reachy isn't looking right now", reason="not_listening")
             media = self.handler.deps.reachy_mini.media
             jpeg = await asyncio.to_thread(media.get_frame_jpeg)
             if jpeg is None:
@@ -981,6 +984,19 @@ class LocalStream:
             await asyncio.to_thread(watcher.seen_by_studio, found)
             return {"ok": True}
 
+        async def _rpc_listening(params: dict[str, object]) -> dict[str, object]:
+            # {"pause_minutes": 60} stops listening, {"resume": true} listens again, {} only asks.
+            listening = self._tool_deps.listening if self._tool_deps is not None else None
+            if listening is None:
+                raise JsonRpcError("not available", reason="not_available")
+            minutes = params.get("pause_minutes")
+            if isinstance(minutes, (int, float)) and not isinstance(minutes, bool):
+                listening.pause(float(minutes))
+            elif params.get("resume"):
+                listening.resume()
+            return dict(listening.status())
+
+        rpc.register("listening", _rpc_listening)
         rpc.register("faces.photo", _rpc_faces_photo)
         rpc.register("faces.seen", _rpc_faces_seen)
         rpc.register("faces.status", _rpc_faces_status)
@@ -1333,7 +1349,8 @@ class LocalStream:
                     frame = await asyncio.wait_for(frames.get(), timeout=0.5)
                 except asyncio.TimeoutError:
                     continue
-                if not self._mic_muted:
+                listening = self._tool_deps.listening if self._tool_deps is not None else None
+                if not self._mic_muted and not (listening is not None and listening.paused):
                     await self.handler.receive(frame)
                     self._emit_level("user", frame[1])
         finally:

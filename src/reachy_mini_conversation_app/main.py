@@ -215,6 +215,13 @@ def run(
         camera_enabled=not args.no_camera and config.CAMERA_ENABLED,
     )
 
+    from reachy_mini_conversation_app.assistant import Listening
+    from reachy_mini_conversation_app.listening_pose import pose_mover
+
+    deps.listening = Listening(
+        instance_path, pose_mover(movement_manager), lambda: robot.get_present_antenna_joint_positions()
+    )
+
     def build_handler() -> ConversationHandler:
         """Build a Hugging Face realtime handler for the current runtime config."""
         from reachy_mini_conversation_app.huggingface_realtime import HuggingFaceRealtimeHandler
@@ -351,6 +358,7 @@ def run(
 
     # Each async service → its own thread/loop
     movement_manager.start()
+    deps.listening.begin()  # still not listening, if a pause was on when the app stopped
     # Audio-reactive head motion is driven by the daemon's wobbler, which
     # taps the media pipeline at push_audio_sample. The console stream pushes
     # assistant audio through that pipeline directly.

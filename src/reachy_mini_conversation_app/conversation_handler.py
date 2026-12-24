@@ -116,6 +116,9 @@ class ConversationHandler(AsyncStreamHandler, ABC):
 
     def _idle_moves_allowed(self) -> bool:
         """Whether the robot's idle settings let Reachy dance or emote by itself (Studio, Idle behaviours)."""
+        listening = getattr(self.deps, "listening", None)
+        if listening is not None and listening.paused is True:
+            return False  # it stays in the pose that shows it isn't listening
         robot_idle = getattr(self.deps.movement_manager, "robot_idle", None)
         choice = getattr(robot_idle, "choice", None)
         return bool(getattr(choice, "plays_moves", True))

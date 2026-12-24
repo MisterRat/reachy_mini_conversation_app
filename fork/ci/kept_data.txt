@@ -8,6 +8,7 @@ greeting.txt a personality's greeting, in Pollen's old layout
 heard.jsonl what Reachy heard, to check its microphone: off by default, last 10, 24 hours
 installed_tool_spaces.json the add-on tool servers the user added
 instructions.txt a personality's instructions, in Pollen's old layout
+listening.json until when Reachy isn't listening (a time, nothing else)
 memory.v1.json Pollen's old memory about "the user": this fork's tools don't write it, Studio lists and deletes it
 people.json People Reachy knows: names, faceprints and what each person told Reachy; managed person by person
 profile.md a personality
