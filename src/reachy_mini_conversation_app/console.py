@@ -11,7 +11,9 @@ import itertools
 import threading
 from typing import TYPE_CHECKING, Any, List, TypeVar, Optional, cast
 from pathlib import Path
+from datetime import datetime, timedelta
 from collections import deque
+from dataclasses import fields as dataclass_fields
 from collections.abc import Mapping, Callable, Coroutine
 
 import numpy as np
@@ -20,6 +22,7 @@ from reachy_mini import ReachyMini
 from reachy_mini.io.jsonrpc import JsonRpcError
 from reachy_mini.apps.jsonrpc_server import JsonRpcServer
 from reachy_mini.media.media_manager import MediaBackend
+from reachy_mini_conversation_app import feeds, household
 from reachy_mini_conversation_app.config import (
     HF_BACKEND,
     LOCKED_PROFILE,
@@ -33,6 +36,7 @@ from reachy_mini_conversation_app.config import (
     set_custom_profile,
     get_available_voices,
     get_hf_direct_ws_url,
+    normalize_voice_speed,
     build_hf_direct_ws_url,
     has_hf_realtime_target,
     parse_hf_direct_target,
@@ -41,8 +45,17 @@ from reachy_mini_conversation_app.config import (
     refresh_runtime_config_from_env,
 )
 from reachy_mini_conversation_app.prompts import get_session_voice, get_session_language, get_session_instructions
+from reachy_mini_conversation_app.assistant import timezone
 from reachy_mini_conversation_app.streaming import AdditionalOutputs, audio_to_float32
+from reachy_mini_conversation_app.local_first import protect_settings_app
 from reachy_mini_conversation_app.rfid_routes import RfidController, register_rfid_methods
+from reachy_mini_conversation_app.voice_bridge import (
+    BridgeSettings,
+    apply_bridge,
+    bridge_status,
+    read_bridge_settings,
+    update_bridge_settings,
+)
 from reachy_mini_conversation_app.memory_routes import register_memory_methods
 from reachy_mini_conversation_app.profile_store import canonical_profile_name
 from reachy_mini_conversation_app.vision_routes import register_vision_methods
@@ -480,6 +493,29 @@ class LocalStream:
         """Set how readily the robot gestures, for this run and the next ones; the next sentence uses it."""
         self._save_settings(AppSettings(gestures_level=level))
 
+    def _register_name_methods(self, rpc: Any) -> None:
+        """name.ignored: the sentences it didn't answer for want of its name, with a spelling to offer."""
+        from reachy_mini_conversation_app.config import config as app_config
+        from reachy_mini_conversation_app.personality import answers_to_for
+        from reachy_mini_conversation_app.profile_store import canonical_profile_name
+
+        def gate() -> Any:
+            return getattr(self.handler, "_name_gate", None)
+
+        def _ignored(_params: dict[str, Any]) -> dict[str, Any]:
+            g = gate()
+            profile = canonical_profile_name(app_config.REACHY_MINI_CUSTOM_PROFILE)
+            return {
+                "name": g.settings.name if g else "",
+                "enabled": bool(g and g.enabled),
+                "personality": profile,
+                "answers_to": list(answers_to_for(profile)),
+                "ignored": list(reversed(g.ignored)) if g else [],
+            }
+
+        # Adding a spelling is a personality change: Studio saves it (its settings file is the master copy).
+        rpc.register("name.ignored", _ignored)
+
     def _set_language(self, language: str, scope: LanguageScope) -> str:
         """Save the conversation language for the active personality or all of them, then reconnect."""
         if scope == "profile":
@@ -638,6 +674,7 @@ class LocalStream:
         if self._settings_app is None:
             return
         settings_app = self._settings_app
+        protect_settings_app(settings_app)
 
         static_dir = Path(__file__).parent / "static"
         index_file = static_dir / "index.html"
@@ -675,6 +712,8 @@ class LocalStream:
                 # What the mobile client would otherwise need four more calls for.
                 "personality": config.REACHY_MINI_CUSTOM_PROFILE,
                 "voice": self.get_current_voice(),
+                "voice_speed": config.VOICE_SPEED,
+                "faces_enabled": config.FACES_ENABLED,
                 "language": get_session_language(),
                 "memory_enabled": config.MEMORY_ENABLED,
                 "local_vad_enabled": config.LOCAL_VAD_ENABLED,
@@ -815,7 +854,186 @@ class LocalStream:
             self._set_gestures_level(level)
             return {"level": config.GESTURES_LEVEL}
 
+        async def _rpc_voice_set_speed(params: dict[str, object]) -> dict[str, object]:
+            speed = normalize_voice_speed(params.get("speed"))
+            if speed is None:
+                raise JsonRpcError("speed must be a number (0.5 to 2)", reason="invalid_params", code=-32602)
+            self._save_settings(AppSettings(voice_speed=speed))
+            try:
+                status = await self._run_on_stream_loop(self.handler.change_speed(speed))
+            except Exception as exc:  # noqa: BLE001 - saved either way; the next session uses it
+                logger.warning("Voice speed saved but not applied live: %s", exc)
+                status = "Saved. The new speed starts with the next conversation."
+            return {"speed": config.VOICE_SPEED, "status": status}
+
+        async def _rpc_bridge_get(_params: dict[str, object]) -> dict[str, object]:
+            return {**read_bridge_settings(self._instance_path).public(), **bridge_status()}
+
+        async def _rpc_bridge_set(params: dict[str, object]) -> dict[str, object]:
+            """Set up the built-in voice server (voice_bridge.py) and point the conversation at it."""
+            known = {f.name for f in dataclass_fields(BridgeSettings)}
+            changes = {k: v for k, v in params.items() if k in known}
+            settings = update_bridge_settings(self._instance_path, changes)
+            try:
+                url = await asyncio.to_thread(apply_bridge, self._instance_path)
+            except Exception as exc:
+                raise JsonRpcError(str(exc), reason="bridge_failed") from exc
+            if url:
+                message = self._apply_setting_with_restart(
+                    AppSettings(hf_connection_mode=HF_LOCAL_CONNECTION_MODE, hf_ws_url=url), "voice_bridge"
+                )
+            else:
+                message = "The built-in voice server is off."
+            return {**settings.public(), **bridge_status(), "message": message}
+
+        def _people() -> Any:
+            from reachy_mini_conversation_app import faces
+
+            store = faces.get_store(self._instance_path)
+            if store is None:
+                raise JsonRpcError("No app folder to keep people in", reason="faces_unavailable")
+            return store
+
+        def _faces_status() -> dict[str, object]:
+            from reachy_mini_conversation_app import faces
+
+            watcher = getattr(self.handler, "_face_watcher", None)
+            if not isinstance(watcher, faces.FaceWatcher):
+                watcher = None
+            return {
+                "enabled": config.FACES_ENABLED,
+                "models_ready": faces.models_ready(self._instance_path),
+                "watching": watcher is not None and watcher.error is None,
+                "error": watcher.error if watcher is not None else None,
+            }
+
+        async def _rpc_faces_status(_params: dict[str, object]) -> dict[str, object]:
+            return _faces_status()
+
+        async def _rpc_faces_set_enabled(params: dict[str, object]) -> dict[str, object]:
+            enabled = params.get("enabled")
+            if not isinstance(enabled, bool):
+                raise JsonRpcError("enabled must be a boolean", reason="invalid_params", code=-32602)
+            # The tools and the camera watcher are set up with each conversation: reconnect it.
+            message = self._apply_setting_with_restart(AppSettings(faces_enabled=enabled), "faces")
+            return {**_faces_status(), "enabled": enabled, "message": message}
+
+        async def _rpc_faces_list(_params: dict[str, object]) -> dict[str, object]:
+            store = _people()
+            return {"people": [p.public() for p in store.all()], **_faces_status()}
+
+        async def _rpc_faces_update(params: dict[str, object]) -> dict[str, object]:
+            person_id = params.get("id")
+            if not isinstance(person_id, str):
+                raise JsonRpcError("id must be a string", reason="invalid_params", code=-32602)
+            name = params.get("name")
+            details = params.get("details")
+            if details is not None and not (isinstance(details, list) and all(isinstance(d, str) for d in details)):
+                raise JsonRpcError("details must be a list of strings", reason="invalid_params", code=-32602)
+            household_member, delete = params.get("household"), params.get("delete")
+            if household_member is not None and not isinstance(household_member, bool):
+                raise JsonRpcError("household must be a boolean", reason="invalid_params", code=-32602)
+            if delete is not None and not (isinstance(delete, list) and all(isinstance(d, str) for d in delete)):
+                raise JsonRpcError("delete must be a list of ids", reason="invalid_params", code=-32602)
+            store = _people()
+            if household_member is not None:
+                store.edit(person_id, lambda p: setattr(p, "household", household_member))
+            if delete:  # messages waiting for them, or things to ask later
+                household.drop(store, person_id, delete)
+            person = store.update(
+                person_id,
+                name=name if isinstance(name, str) else None,
+                details=details,
+            )
+            if person is None:
+                raise JsonRpcError("No such person", reason="not_found")
+            return {"person": person.public()}
+
+        async def _rpc_faces_forget(params: dict[str, object]) -> dict[str, object]:
+            store = _people()
+            if params.get("all") is True:
+                return {"forgotten": store.forget_all()}
+            person_id = params.get("id")
+            if not isinstance(person_id, str) or not store.forget(person_id):
+                raise JsonRpcError("No such person", reason="not_found")
+            return {"forgotten": 1}
+
+        def _watcher() -> Any:
+            from reachy_mini_conversation_app import faces
+
+            watcher = getattr(self.handler, "_face_watcher", None)
+            if not isinstance(watcher, faces.FaceWatcher):
+                raise JsonRpcError("Face recognition isn't watching right now", reason="faces_not_watching")
+            return watcher
+
+        async def _rpc_faces_photo(_params: dict[str, object]) -> dict[str, object]:
+            # Studio does the face work on its own computer: the robot only takes the photo.
+            import base64
+
+            _watcher()
+            listening = self.handler.deps.listening
+            if listening is not None and listening.paused:
+                raise JsonRpcError("Reachy isn't looking right now", reason="not_listening")
+            media = self.handler.deps.reachy_mini.media
+            jpeg = await asyncio.to_thread(media.get_frame_jpeg)
+            if jpeg is None:
+                raise JsonRpcError("The camera gave no picture", reason="no_frame")
+            return {"jpeg": base64.b64encode(jpeg).decode("ascii")}
+
+        async def _rpc_faces_seen(params: dict[str, object]) -> dict[str, object]:
+            raw = params.get("faces")
+            if not isinstance(raw, list):
+                raise JsonRpcError("faces must be a list", reason="invalid_params", code=-32602)
+            found = []
+            for item in raw:
+                box = item.get("box") if isinstance(item, dict) else None
+                fp = item.get("faceprint") if isinstance(item, dict) else None
+                if not (isinstance(box, list) and len(box) == 4 and isinstance(fp, list) and len(fp) == 128):
+                    raise JsonRpcError(
+                        "each face needs a box (4 numbers) and a faceprint (128)", reason="invalid_params", code=-32602
+                    )
+                found.append((tuple(float(v) for v in box), np.asarray(fp, dtype=np.float32)))
+            watcher = _watcher()
+            await asyncio.to_thread(watcher.seen_by_studio, found)
+            return {"ok": True}
+
+        async def _rpc_listening(params: dict[str, object]) -> dict[str, object]:
+            # {"pause_minutes": 60} stops listening, {"resume": true} listens again, {} only asks.
+            listening = self._tool_deps.listening if self._tool_deps is not None else None
+            if listening is None:
+                raise JsonRpcError("not available", reason="not_available")
+            minutes = params.get("pause_minutes")
+            if isinstance(minutes, (int, float)) and not isinstance(minutes, bool):
+                listening.pause(float(minutes))
+            elif params.get("resume"):
+                listening.resume()
+            return dict(listening.status())
+
+        async def _rpc_calendar_check(_params: dict[str, object]) -> dict[str, object]:
+            # Whether the links work: how many events the next 30 days hold, never what they are.
+            now = datetime.now(timezone())
+            links = feeds.calendar_links(self._instance_path)
+            events, problems = await asyncio.to_thread(feeds.calendar_events, links, now, now + timedelta(days=30))
+            return {"calendars": len(links), "events": len(events), "problems": problems}
+
+        async def _rpc_news_check(_params: dict[str, object]) -> dict[str, object]:
+            stories, problems = await asyncio.to_thread(feeds.news, feeds.news_feeds())
+            return {"feeds": len(feeds.news_feeds()), "stories": len(stories), "problems": problems}
+
+        rpc.register("calendar.check", _rpc_calendar_check)
+        rpc.register("news.check", _rpc_news_check)
+        rpc.register("listening", _rpc_listening)
+        rpc.register("faces.photo", _rpc_faces_photo)
+        rpc.register("faces.seen", _rpc_faces_seen)
+        rpc.register("faces.status", _rpc_faces_status)
+        rpc.register("faces.set_enabled", _rpc_faces_set_enabled)
+        rpc.register("faces.list", _rpc_faces_list)
+        rpc.register("faces.update", _rpc_faces_update)
+        rpc.register("faces.forget", _rpc_faces_forget)
         rpc.register("speech.config", _rpc_speech_config)
+        rpc.register("bridge.get", _rpc_bridge_get)
+        rpc.register("bridge.set", _rpc_bridge_set)
+        rpc.register("voice.set_speed", _rpc_voice_set_speed)
         rpc.register("gestures.set_enabled", _rpc_gestures_set_enabled)
         rpc.register("gestures.set_level", _rpc_gestures_set_level)
         rpc.mount(settings_app)
@@ -871,6 +1089,11 @@ class LocalStream:
             )
         except Exception:
             logger.exception("Failed to register memory methods; memory settings will be unavailable")
+
+        try:
+            self._register_name_methods(rpc)
+        except Exception:
+            logger.exception("Failed to register name methods")
 
         try:
             register_language_methods(rpc, set_language=self._set_language)
@@ -1087,7 +1310,10 @@ class LocalStream:
             logger.info("User intervention: flushing player queue")
             handler = self.handler
             handler.playback_epoch += 1
-            handler.playback_until = 0.0
+            # The audio stops now (not "never played"): name mode's follow-up time counts from here.
+            ends = getattr(handler, "playback_until", 0.0)
+            now = time.monotonic()
+            handler.playback_until = min(ends, now) if isinstance(ends, (int, float)) else now
             self._playback_clock = 0.0
             handler.playback_pending_frames = 0
             handler.playback_ready.clear()
@@ -1149,7 +1375,8 @@ class LocalStream:
                     frame = await asyncio.wait_for(frames.get(), timeout=0.5)
                 except asyncio.TimeoutError:
                     continue
-                if not self._mic_muted:
+                listening = self._tool_deps.listening if self._tool_deps is not None else None
+                if not self._mic_muted and not (listening is not None and listening.paused):
                     await self.handler.receive(frame)
                     self._emit_level("user", frame[1])
         finally:

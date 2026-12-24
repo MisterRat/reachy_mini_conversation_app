@@ -1,0 +1,105 @@
+# Fork checks: the conversation app keeps the local-first promise.
+# On every pull request, every push to main and every fork release (see fork/README.md).
+#
+# - Conversation app on the simulated robot: the local-first daemon (MisterRat/reachy_mini) in
+#   mockup simulation, then the app with default settings for 60 s under strace. Only local
+#   traffic is allowed (fork/ci/app_check.py).
+# - Nothing new is kept about people: every data file is listed and explained (fork/ci/kept_data.txt).
+# - Full gate (ruff, mypy, pytest), the one fork releases depend on (Pollen's own
+#   workflows can't be called from the release job).
+name: Fork checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: Branch, tag or commit to check
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-checks-${{ inputs.ref || github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The robot software the app runs against: the local-first fork's main.
+  DAEMON: git+https://github.com/MisterRat/reachy_mini@main
+
+jobs:
+  app-network:
+    name: Conversation app on the simulated robot
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          ref: ${{ inputs.ref }}
+          lfs: true
+      - name: Install system dependencies (GStreamer, GObject, strace)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libcairo2-dev libgirepository1.0-dev python3-gi gstreamer1.0-plugins-base \
+            gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gir1.2-gst-plugins-base-1.0 gstreamer1.0-tools \
+            gstreamer1.0-nice libnice10 strace
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990  # v8.3.2
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Install the app and the local-first robot software
+        run: |
+          uv sync --frozen
+          uv pip install "reachy-mini[mujoco] @ ${DAEMON}"
+      - name: Run the app on the simulated robot and record its network calls
+        run: uv run --no-sync python fork/ci/app_check.py --out fork-ci-output
+      - name: Keep the logs and the network trace
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conversation-app-${{ github.run_id }}-${{ github.run_attempt }}
+          path: fork-ci-output/
+          retention-days: 7
+
+  gate:
+    name: Lint, types, tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          ref: ${{ inputs.ref }}
+          lfs: true
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990  # v8.3.2
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      # The same preparation as Pollen's pytest.yml: a test .env, and the emotions dataset
+      # fetched beforehand (the app itself runs offline and only reads the cache).
+      - name: Set HF_HOME
+        run: |
+          echo "HF_HOME=${RUNNER_TEMP}/.hf" >> "$GITHUB_ENV"
+          mkdir -p "${RUNNER_TEMP}/.hf"
+      - name: Create test .env
+        run: printf "OPENAI_API_KEY=test-dummy\n" > .env
+      - name: Install
+        run: uv sync --frozen --group dev
+      - name: Prefetch the emotions dataset
+        run: |
+          .venv/bin/python -c "
+          from huggingface_hub import snapshot_download
+          snapshot_download(repo_id='pollen-robotics/reachy-mini-emotions-library', repo_type='dataset', etag_timeout=120, max_workers=4)
+          "
+      - name: Nothing new is kept about people
+        run: uv run --no-sync python fork/ci/kept_data.py
+      - name: Ruff
+        run: uv run --no-sync ruff check . && uv run --no-sync ruff format --check .
+      - name: Mypy
+        run: uv run --no-sync mypy --pretty --show-error-codes
+      - name: Pytest
+        run: uv run --no-sync pytest tests/ -q

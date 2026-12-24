@@ -70,3 +70,13 @@ def test_bundled_profiles_enable_head_tracking_by_default() -> None:
         profile = read_profile_from_directory(profile_name, DEFAULT_PROFILES_DIRECTORY / profile_name)
 
         assert "head_tracking" in profile.default_tools, profile_name
+
+
+def test_answers_to_round_trip(tmp_path) -> None:
+    """Other spellings are written into the profile and read back, cleaned."""
+    from reachy_mini_conversation_app.profile_store import write_profile, clean_answers_to, read_profile_from_directory
+
+    write_profile("Kiva", tmp_path, "Be kind.", ["camera"], answers_to=" Keeva , kiva, ,Keeva")
+    profile = read_profile_from_directory("Kiva", tmp_path)
+    assert profile.answers_to == ("Keeva", "kiva")
+    assert clean_answers_to("a, A ,b") == ["a", "b"]

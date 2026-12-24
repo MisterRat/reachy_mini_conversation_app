@@ -114,6 +114,15 @@ class ConversationHandler(AsyncStreamHandler, ABC):
         """Return whether idle behavior may run now. Backends can add guards."""
         return True
 
+    def _idle_moves_allowed(self) -> bool:
+        """Whether the robot's idle settings let Reachy dance or emote by itself (Studio, Idle behaviours)."""
+        listening = getattr(self.deps, "listening", None)
+        if listening is not None and listening.paused is True:
+            return False  # it stays in the pose that shows it isn't listening
+        robot_idle = getattr(self.deps.movement_manager, "robot_idle", None)
+        choice = getattr(robot_idle, "choice", None)
+        return bool(getattr(choice, "plays_moves", True))
+
     async def emit(self) -> HandlerOutput:
         """Emit the next queued output, triggering local idle behavior when due."""
         now = time.monotonic()
@@ -124,6 +133,7 @@ class ConversationHandler(AsyncStreamHandler, ABC):
             and idle_behavior_duration > self.IDLE_BEHAVIOR_THRESHOLD_S
             and self._idle_behavior_ready()
             and self.deps.movement_manager.is_idle()
+            and self._idle_moves_allowed()
         ):
             try:
                 await self.send_idle_signal(idle_duration)
@@ -210,6 +220,10 @@ class ConversationHandler(AsyncStreamHandler, ABC):
     async def change_voice(self, voice: str) -> str:
         """Change the current voice."""
         ...
+
+    async def change_speed(self, speed: float) -> str:
+        """Apply a new voice speed (already in config.VOICE_SPEED) to a live session, if the backend can."""
+        return "Saved. The new speed starts with the next conversation."
 
     @abstractmethod
     async def say(self, text: str) -> None:
