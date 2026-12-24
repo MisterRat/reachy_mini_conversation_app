@@ -60,7 +60,7 @@ ECHO_TAIL_S = 0.6  # the room's echo after Reachy stops
 EARLY_LOOKS = tuple(int(SAMPLE_RATE * s) for s in (1.0, 1.4, 1.9, 2.5, 3.5, 5.0))
 # Set by the conversation: whether these words hold the robot's name; None or False with name mode off.
 name_listener: Callable[[str], bool] | None = None
-wants_name: Callable[[], bool] = lambda: False
+wants_name: Callable[[], bool] | None = None
 HTTP_TIMEOUT = httpx.Timeout(120.0, connect=10.0)
 
 # In a response.create's metadata: say this text word for word, without the AI (books.py).
@@ -617,7 +617,11 @@ class Session:
 
     def _look_for_name(self) -> None:
         """Recognise what was said so far, if it's time to, without waiting for the end of the sentence."""
-        if self._early_looks >= len(EARLY_LOOKS) or self._name_shown == self._speech_item or not wants_name():
+        if (
+            self._early_looks >= len(EARLY_LOOKS)
+            or self._name_shown == self._speech_item
+            or not (wants_name and wants_name())
+        ):
             return
         if self._early_task is not None and not self._early_task.done():
             return  # one at a time: a slow server isn't flooded
