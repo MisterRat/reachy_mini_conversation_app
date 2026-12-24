@@ -33,7 +33,7 @@ import threading
 from typing import Any
 from pathlib import Path
 from dataclasses import asdict, fields, replace, dataclass
-from collections.abc import Callable, AsyncIterator
+from collections.abc import AsyncIterator
 
 import httpx
 import numpy as np
@@ -55,12 +55,6 @@ LEAD_SILENCE_S = 0.25  # before a reply's first word, while the speaker starts
 TAIL_SILENCE_S = 0.3  # after its last word
 PLAYBACK_DELAY_S = 0.3  # from sending audio to it coming out of the speaker
 ECHO_TAIL_S = 0.6  # the room's echo after Reachy stops
-# With name mode on: how much of a sentence still being spoken is looked at for the name (samples, the
-# pre-roll included), so that Reachy can show at once that it heard it.
-EARLY_LOOKS = tuple(int(SAMPLE_RATE * s) for s in (1.1, 1.8))
-# Set by the conversation: whether these words hold the robot's name; None or False with name mode off.
-name_listener: Callable[[str], bool] | None = None
-wants_name: Callable[[], bool] | None = None
 HTTP_TIMEOUT = httpx.Timeout(120.0, connect=10.0)
 
 # In a response.create's metadata: say this text word for word, without the AI (books.py).
@@ -473,9 +467,6 @@ class Session:
         self._speech_item: str | None = None
         self._turns: asyncio.Queue[tuple[str, NDArray[np.int16]]] = asyncio.Queue()
         self._turn_task: asyncio.Task[None] | None = None
-        self._early_task: asyncio.Task[None] | None = None
-        self._early_looks = 0  # at this sentence
-        self._name_shown: str | None = None  # the sentence whose name was reported early
         self._response_task: asyncio.Task[None] | None = None
         self._response_id: str | None = None
         # Until when Reachy's own voice is coming out of its speaker (monotonic seconds).
@@ -506,10 +497,10 @@ class Session:
 
     async def close(self) -> None:
         """Stop everything this connection started."""
-        for task in (self._response_task, self._turn_task, self._early_task):
+        for task in (self._response_task, self._turn_task):
             if task is not None and not task.done():
                 task.cancel()
-        for task in (self._response_task, self._turn_task, self._early_task):
+        for task in (self._response_task, self._turn_task):
             if task is not None:
                 try:
                     await task
@@ -597,7 +588,6 @@ class Session:
             self._speaking = True
             self._speech_item = _new_id("item")
             self._audio = [self._pre_roll, pcm]
-            self._early_looks = 0
             await self.send(
                 {
                     "type": "input_audio_buffer.speech_started",
@@ -611,51 +601,11 @@ class Session:
             self._audio.append(pcm)
             if not speaking or sum(a.size for a in self._audio) >= MAX_UTTERANCE_SAMPLES:
                 await self._end_utterance()
-            else:
-                self._look_for_name()
         self._pre_roll = np.concatenate((self._pre_roll, pcm))[-PRE_ROLL_SAMPLES:]
-
-    def _look_for_name(self) -> None:
-        """Recognise what was said so far, if it's time to, without waiting for the end of the sentence."""
-        if (
-            self._early_looks >= len(EARLY_LOOKS)
-            or self._name_shown == self._speech_item
-            or not (wants_name and wants_name())
-        ):
-            return
-        if self._early_task is not None and not self._early_task.done():
-            return  # one at a time: a slow server isn't flooded
-        so_far = sum(a.size for a in self._audio)
-        if so_far < EARLY_LOOKS[self._early_looks]:
-            return
-        while self._early_looks < len(EARLY_LOOKS) and so_far >= EARLY_LOOKS[self._early_looks]:
-            self._early_looks += 1
-        self._early_task = asyncio.create_task(
-            self._early_look(self._speech_item or "", np.concatenate(self._audio)), name="bridge-early-name"
-        )
-
-    async def _early_look(self, item_id: str, audio: NDArray[np.int16]) -> None:
-        try:
-            text = await self.backends.transcribe(audio, self.language, _name_hint())
-        except Exception as exc:  # noqa: BLE001 - the whole sentence is recognised anyway
-            logger.debug("Early look for the name failed: %s", exc)
-            return
-        if text and name_listener is not None and name_listener(text) and self._speech_item == item_id:
-            self._name_shown = item_id
-            await self.send(
-                {
-                    "type": "conversation.item.input_audio_transcription.delta",
-                    "item_id": item_id,
-                    "content_index": 0,
-                    "delta": text,
-                }
-            )
 
     async def _end_utterance(self, forced: bool = False) -> None:
         if not self._speaking and not forced:
             return
-        if self._early_task is not None:
-            self._early_task.cancel()  # the whole sentence is next: don't keep the server busy
         audio = np.concatenate(self._audio) if self._audio else np.empty(0, dtype=np.int16)
         item_id = self._speech_item or _new_id("item")
         self._speaking, self._audio, self._speech_item = False, [], None
@@ -689,7 +639,7 @@ class Session:
                 logger.warning("Speech recognition failed: %s", exc)
                 await self.error(f"Speech recognition failed: {exc}")
                 text = ""
-            if text and self._name_shown != item_id:  # (else its beginning went out already)
+            if text:
                 await self.send(
                     {
                         "type": "conversation.item.input_audio_transcription.delta",
