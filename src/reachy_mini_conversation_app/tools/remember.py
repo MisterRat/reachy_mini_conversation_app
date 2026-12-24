@@ -1,52 +1,52 @@
+"""Remember a fact about the person Reachy is talking with (kept with that person, see faces.py)."""
+
 import logging
 from typing import Any
 
-from reachy_mini_conversation_app.config import config
-from reachy_mini_conversation_app.memory import add_memory_fact
 from reachy_mini_conversation_app.tools.core_tools import Tool, ToolDependencies
 
 
 logger = logging.getLogger(__name__)
 
+NEEDS_FACES = (
+    "Memories are kept with the person they are about, so Reachy needs to know who it is talking with: "
+    "Recognise people is off."
+)
+
 
 class Remember(Tool):
-    """Save one short long-term memory fact about the user."""
+    """Save one short fact about the person you are talking with."""
 
     name = "remember"
     description = (
-        "Save ONE short fact about the user to long-term memory so it is available in future sessions. "
-        "Use this for stable user information they explicitly shared: name, preferences, hobbies, recurring projects, "
-        "important people, or plans. Keep each fact atomic and under one sentence. Do not save sensitive data "
-        "(passwords, addresses, payment info, health diagnoses) or fleeting details. Use this silently in the "
-        'background; acknowledge naturally without saying "I will remember that".'
+        "Save ONE short, lasting fact about the person in front of you (or the one you name), kept with that person "
+        "for next time: preferences, hobbies, projects, important people, plans. Keep it under one sentence. Do not "
+        "save sensitive data (passwords, addresses, payment info, health diagnoses) or fleeting details. Use it "
+        'silently; acknowledge naturally without saying "I will remember that".'
     )
     parameters_schema = {
         "type": "object",
         "properties": {
             "fact": {
                 "type": "string",
-                "description": (
-                    "A short, third-person statement about the user, such as "
-                    '"Has a dog named Mochi" or "Prefers replies in French". One fact per call.'
-                ),
+                "description": 'A short, third-person statement, such as "Has a dog named Mochi". One fact per call.',
+            },
+            "name": {
+                "type": "string",
+                "description": "Who it is about, only if it isn't the person in front of you (optional).",
             },
         },
         "required": ["fact"],
     }
 
     async def __call__(self, deps: ToolDependencies, **kwargs: Any) -> dict[str, Any]:
-        """Save one memory fact."""
-        if not config.MEMORY_ENABLED:
-            return {"error": "Memory is disabled"}
-
+        """Save one fact with the person it is about."""
         fact = kwargs.get("fact")
         if not isinstance(fact, str) or not fact.strip():
-            logger.warning("remember: empty fact")
             return {"error": "fact must be a non-empty string"}
-
-        stored = add_memory_fact(deps.instance_path, fact)
-        if stored is None:
-            return {"error": "fact was empty or invalid; nothing was saved"}
-
-        logger.info("Tool call: remember fact=%s", stored.text[:120])
-        return {"saved": stored.text, "memory_id": stored.id}
+        faces = deps.faces
+        if faces is None:
+            return {"error": NEEDS_FACES}
+        result: dict[str, Any] = faces.add_details([fact.strip()], str(kwargs.get("name") or "").strip() or None)
+        logger.info("Tool call: remember (%s)", "saved" if result.get("ok") else result.get("error"))
+        return result

@@ -89,6 +89,23 @@ async def test_clear_audio_queue_flushes_the_sdk_player() -> None:
 
 
 @pytest.mark.asyncio
+async def test_cutting_reachy_off_ends_its_audio_now() -> None:
+    """Flushing the player means Reachy stopped talking now, so name mode's follow-up time counts from here."""
+    import time
+
+    handler = MagicMock()
+    handler.output_queue = asyncio.Queue()
+    handler.playback_until = time.monotonic() + 30.0  # was going to talk for a while
+    robot = SimpleNamespace(media=SimpleNamespace(audio=SimpleNamespace(clear_player=MagicMock())))
+    stream = LocalStream(handler, robot)
+
+    before = time.monotonic()
+    await stream.clear_audio_queue()
+
+    assert before <= handler.playback_until <= time.monotonic()  # not 0: "never talked" would end the follow-up
+
+
+@pytest.mark.asyncio
 async def test_clear_audio_queue_drains_queue_in_place() -> None:
     """The output queue is drained in place, not replaced with a new object."""
     handler = MagicMock()
@@ -1833,3 +1850,96 @@ def test_finish_speaking_blocks_the_caller_until_the_handler_is_done() -> None:
         loop.call_soon_threadsafe(loop.stop)
         thread.join(timeout=2)
         loop.close()
+
+
+def test_voice_speed_saves_applies_live_and_survives_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """voice.set_speed saves the speed, sends it to a live session and keeps it for the next run."""
+    monkeypatch.setattr(config, "VOICE_SPEED", 1.0)
+    app = FastAPI()
+    stream = LocalStream(MagicMock(), _rpc_robot(), settings_app=app, instance_path=tmp_path)
+    stream._init_settings_ui_if_needed()
+    applied: list[float] = []
+
+    async def change_speed(speed: float) -> str:
+        applied.append(speed)
+        return f"Voice speed {speed:g}x."
+
+    monkeypatch.setattr(stream.handler, "change_speed", change_speed, raising=False)
+
+    result = _rpc_call(app, "voice.set_speed", {"speed": 1.3})["result"]
+    assert result["speed"] == 1.3 and config.VOICE_SPEED == 1.3
+    assert _rpc_call(app, "conversation.status")["result"]["voice_speed"] == 1.3
+    assert _rpc_call(app, "voice.set_speed", {"speed": 9})["result"]["speed"] == 2.0  # kept within 0.5 to 2
+    assert "error" in _rpc_call(app, "voice.set_speed", {"speed": "fast"})
+    config.VOICE_SPEED = 1.0
+    console_mod.load_settings_into_runtime(tmp_path)
+    assert config.VOICE_SPEED == 2.0
+
+
+def test_bridge_setup_points_the_conversation_at_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """bridge.set saves the servers, starts the built-in voice server and makes it the conversation's voice server."""
+    import reachy_mini_conversation_app.voice_bridge as vb
+
+    started: list[str] = []
+
+    def fake_apply(instance_path: object) -> str | None:
+        settings = vb.read_bridge_settings(instance_path)  # type: ignore[arg-type]
+        started.append("on" if settings.enabled else "off")
+        return settings.ws_url() if settings.enabled else None
+
+    monkeypatch.setattr(console_mod, "apply_bridge", fake_apply)
+    app = FastAPI()
+    stream = LocalStream(MagicMock(), _rpc_robot(), settings_app=app, instance_path=tmp_path)
+    stream._init_settings_ui_if_needed()
+
+    result = _rpc_call(
+        app,
+        "bridge.set",
+        {"enabled": True, "llm_url": "http://ai.example/v1", "llm_key": "k", "tts_voice": "am_fenrir", "bogus": 1},
+    )["result"]
+    assert started == ["on"]
+    assert result["enabled"] is True and result["keys_set"]["llm_key"] is True and "llm_key" not in result
+    assert config.HF_REALTIME_WS_URL == f"ws://127.0.0.1:{vb.DEFAULT_PORT}/v1"
+    assert _rpc_call(app, "bridge.get")["result"]["tts_voice"] == "am_fenrir"
+    assert _rpc_call(app, "bridge.set", {"enabled": False})["result"]["message"] == "The built-in voice server is off."
+
+
+def test_people_list_edit_and_forget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Studio's People list: list, rename and edit details, forget one, forget everyone; the switch reconnects."""
+    import numpy as np
+
+    from reachy_mini_conversation_app import faces
+
+    monkeypatch.setattr(config, "FACES_ENABLED", False)
+    app = FastAPI()
+    stream = LocalStream(MagicMock(), _rpc_robot(), settings_app=app, instance_path=tmp_path)
+    stream._init_settings_ui_if_needed()
+    store = faces.get_store(tmp_path)
+    assert store is not None
+    v = np.ones(128, dtype=np.float32) / np.sqrt(128)
+    sam = store.add("Sam", ["neighbour"], [v])
+    store.add("Kim", [], [-v])
+
+    listed = _rpc_call(app, "faces.list")["result"]
+    assert sorted(p["name"] for p in listed["people"]) == ["Kim", "Sam"]
+    assert listed["models_ready"] is False and all("faceprints" in p for p in listed["people"])
+    edited = _rpc_call(app, "faces.update", {"id": sam.id, "name": "Samuel", "details": ["plays guitar"]})["result"]
+    assert edited["person"]["name"] == "Samuel" and edited["person"]["details"] == ["plays guitar"]
+    assert _rpc_call(app, "faces.forget", {"id": sam.id})["result"] == {"forgotten": 1}
+    assert _rpc_call(app, "faces.forget", {"all": True})["result"] == {"forgotten": 1}
+    assert "error" in _rpc_call(app, "faces.forget", {"id": "nobody"})
+
+    assert _rpc_call(app, "faces.set_enabled", {"enabled": True})["result"]["enabled"] is True
+    assert config.FACES_ENABLED is True
+    assert _rpc_call(app, "conversation.status")["result"]["faces_enabled"] is True
+
+
+def test_face_tools_are_offered_only_while_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """remember_person and friends join the tools when face recognition is on."""
+    from reachy_mini_conversation_app.local_first import FACE_TOOLS, offered_local_tools
+
+    monkeypatch.setattr(config, "FACES_ENABLED", False)
+    assert not set(FACE_TOOLS) & set(offered_local_tools([], False))
+    monkeypatch.setattr(config, "FACES_ENABLED", True)
+    assert set(FACE_TOOLS) <= set(offered_local_tools([], False))
+    assert not set(FACE_TOOLS) & set(offered_local_tools([], True))  # a hand-picked toolset stays as picked
