@@ -126,3 +126,21 @@ def test_one_antenna_at_a_time_while_listening_both_while_busy() -> None:
     for i in range(1250, 1450):
         move.evaluate(i / 100)
     assert np.all(move._gains > 0.9)  # both, eased in over a moment rather than jumping
+
+
+def test_still_antennas_mean_say_my_name() -> None:
+    """In the follow-up window they take turns without a rest; after it they are still; working goes first."""
+    from types import SimpleNamespace
+
+    from reachy_mini_conversation_app.moves import MovementManager, _antenna_targets
+
+    assert all(_antenna_targets("turns", t / 10, 0.5).sum() == 1.0 for t in range(200))
+    assert all(_antenna_targets("rest", t / 10, 0.5).sum() == 0.0 for t in range(200))
+    for busy, open_now, mode in (
+        (False, None, "one"),
+        (False, True, "turns"),
+        (False, False, "rest"),
+        (True, False, "both"),
+    ):
+        manager = SimpleNamespace(_busy=busy, may_just_talk=lambda value=open_now: value)
+        assert MovementManager._antenna_mode(manager) == mode  # type: ignore[arg-type]

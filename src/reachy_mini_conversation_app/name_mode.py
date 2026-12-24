@@ -173,6 +173,10 @@ class NameGate:
             return now < self._speaking_until() + self._window()
         return False
 
+    def may_just_talk(self) -> bool | None:
+        """Whether a sentence begun now is answered without the name; None with the mode off."""
+        return self.engaged() if self.enabled else None
+
     def hears_name(self, partial: str) -> bool:
         """Whether a sentence still being spoken already has the name in it (or another spelling of it)."""
         if not self.enabled:

@@ -276,7 +276,7 @@ class Listening:
     when its time is up, when an antenna is touched, or from Studio.
     """
 
-    TOUCH_RAD = 0.35
+    TOUCH_RAD = 0.17
     TOUCH_POLLS = 3
     SETTLE_S = 3.0
 

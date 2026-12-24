@@ -243,6 +243,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
             also=lambda: answers_to_for(config.REACHY_MINI_CUSTOM_PROFILE),
             thinking_time=lambda: self.deps.activities.thinking_time() if self.deps.activities else 0.0,
         )
+        self.deps.movement_manager.may_just_talk = self._name_gate.may_just_talk
         self._turn_first_audio_at: float | None = None
         self._startup_greeting_sent = False
         self._in_flight_tool_calls: set[str] = set()
