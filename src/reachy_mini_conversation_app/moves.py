@@ -157,27 +157,35 @@ class BreathingMove(Move):  # type: ignore
         target = _antenna_targets(mode, t, self.antenna_frequency)
         dt = 0.0 if self._last_t is None else max(0.0, t - self._last_t)
         self._last_t = t
-        step = min(1.0, dt / ANTENNA_EASE_S)
+        step = min(1.0, dt / (ANTENNA_START_S if mode == "both" else ANTENNA_EASE_S))
         self._gains = self._gains + (target - self._gains) * step
         return self._gains
 
 
 ANTENNA_EASE_S = 0.6  # how fast an antenna starts or stops swaying
+ANTENNA_START_S = 0.15  # both at once: "I heard my name" has to show straight away
 
 
 ANTENNA_PAUSE_S = 5.0  # rest between one antenna's move and the other's while it listens
 
 
 def _antenna_targets(mode: str, t: float, frequency: float) -> np.ndarray:
-    """Return how much each antenna should sway: both, or one at a time taking turns with a rest between."""
-    if mode != "one":
+    """Return how much each antenna should sway.
+
+    "both"; "one": one at a time, taking turns with a rest between; "turns": the
+    same without the rest; "rest": neither.
+    """
+    if mode == "rest":
+        return np.array([0.0, 0.0])
+    if mode not in ("one", "turns"):
         return np.array([1.0, 1.0])
+    pause = ANTENNA_PAUSE_S if mode == "one" else 0.0
     swing = 2.0 / frequency  # two swings, then a rest, then the other antenna
-    cycle = 2 * (swing + ANTENNA_PAUSE_S)
+    cycle = 2 * (swing + pause)
     phase = t % cycle
     if phase < swing:
         return np.array([1.0, 0.0])
-    if swing + ANTENNA_PAUSE_S <= phase < 2 * swing + ANTENNA_PAUSE_S:
+    if swing + pause <= phase < 2 * swing + pause:
         return np.array([0.0, 1.0])
     return np.array([0.0, 0.0])
 
@@ -333,6 +341,8 @@ class MovementManager:
         # Busy: working on an answer (the AI server, a search...). Both antennas sway
         # then; while it only listens, one at a time. Plain bool, read by the control loop.
         self._busy = False
+        # With name mode on: whether someone may just talk now (else Reachy needs its name). None: mode off.
+        self.may_just_talk: Callable[[], bool | None] = lambda: None
         self.target_frequency = CONTROL_LOOP_FREQUENCY_HZ
         self.target_period = 1.0 / self.target_frequency
 
@@ -423,6 +433,13 @@ class MovementManager:
         self._busy = bool(busy)
         if busy:
             self._last_engaged = self._now()
+
+    def _antenna_mode(self) -> str:
+        """Return what the antennas say: working on it, go on, say my name, or (name mode off) listening."""
+        if self._busy:
+            return "both"
+        open_now = self.may_just_talk()
+        return "one" if open_now is None else "turns" if open_now else "rest"
 
     def set_speaking(self, speaking: bool) -> None:
         """Pause head tracking while the assistant speaks, resume it afterwards.
@@ -593,8 +610,8 @@ class MovementManager:
             if choice.breathes and choice.start_after_s is not None
             else self.idle_inactivity_delay
         )
-        if self._busy:
-            delay = 0.0  # show "working on it" straight away
+        if self._busy or self.may_just_talk():
+            delay = 0.0  # show "working on it", or "go on, I'm listening", straight away
         if (
             self.state.current_move is None
             and not self.move_queue
@@ -618,7 +635,7 @@ class MovementManager:
                         interpolation_duration=0.3 if self._busy else 1.0,
                         breathe=breathe,
                         sway_antennas=True,
-                        antenna_mode=lambda: "both" if self._busy else "one",
+                        antenna_mode=self._antenna_mode,
                     )
                     self.move_queue.append(breathing_move)
                     logger.debug("Started breathing after %.1fs of inactivity", idle_for)

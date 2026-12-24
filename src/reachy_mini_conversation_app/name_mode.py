@@ -152,6 +152,7 @@ class NameGate:
         self._replying = False
         self._replied = False
         self._follow_up_until = 0.0
+        self._begun_in_time: deque[str] = deque(maxlen=10)  # sentences begun inside the window
 
     @property
     def enabled(self) -> bool:
@@ -172,6 +173,10 @@ class NameGate:
             return now < self._speaking_until() + self._window()
         return False
 
+    def may_just_talk(self) -> bool | None:
+        """Whether a sentence begun now is answered without the name; None with the mode off."""
+        return self.engaged() if self.enabled else None
+
     def hears_name(self, partial: str) -> bool:
         """Whether a sentence still being spoken already has the name in it (or another spelling of it)."""
         if not self.enabled:
@@ -182,7 +187,15 @@ class NameGate:
             also = []
         return heard_any(partial, self.settings.name, also)
 
-    def should_answer(self, transcript: str) -> bool:
+    def speech_started(self, item_id: str | None) -> None:
+        """Note that someone began to talk: what counts is that they began in time.
+
+        The window may close while they are still talking, or while it is being recognised.
+        """
+        if item_id and self.enabled and self.engaged():
+            self._begun_in_time.append(item_id)
+
+    def should_answer(self, transcript: str, item_id: str | None = None) -> bool:
         """Return True when the robot should answer this sentence (always, with the mode off)."""
         if not self.enabled:
             return True
@@ -192,7 +205,7 @@ class NameGate:
             also = []
         if heard_any(transcript, self.settings.name, also):
             return True
-        if self.engaged():
+        if self.engaged() or (item_id is not None and item_id in self._begun_in_time):
             return True
         logger.info("Not answering (no %r, no conversation going): %s", self.settings.name, transcript)
         self.ignored.append(

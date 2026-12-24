@@ -33,7 +33,7 @@ BOOKMARKS_FILE = "bookmarks.json"
 PASSAGES_A_PAGE = 3
 AFTER_TALK_S = 5.0  # someone said something: this long without a word before reading on
 MAX_FAILURES = 3
-TOUCH_RAD = 0.35
+TOUCH_RAD = 0.26
 TOUCH_POLLS = 3
 _BOOK_ID = re.compile(r"[0-9a-f]{8,32}")
 

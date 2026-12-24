@@ -243,6 +243,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
             also=lambda: answers_to_for(config.REACHY_MINI_CUSTOM_PROFILE),
             thinking_time=lambda: self.deps.activities.thinking_time() if self.deps.activities else 0.0,
         )
+        self.deps.movement_manager.may_just_talk = self._name_gate.may_just_talk
         self._turn_first_audio_at: float | None = None
         self._startup_greeting_sent = False
         self._in_flight_tool_calls: set[str] = set()
@@ -1492,6 +1493,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                         self._turn_user_done_at = None
                         self._turn_response_created_at = None
                         self._turn_first_audio_at = None
+                        self._name_gate.speech_started(getattr(event, "item_id", None))
                         if not self._name_gate.enabled:
                             await self._interrupt_playback()
                         elif self._name_gate.may_interrupt():
@@ -1612,8 +1614,10 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
 
                         if not transcript:
                             logger.debug("Ignoring empty user transcript")
+                            if self._name_gate.enabled:
+                                self._set_busy(False)  # it may have seemed to hear its name
                             continue
-                        if not self._name_gate.should_answer(transcript):
+                        if not self._name_gate.should_answer(transcript, getattr(event, "item_id", None)):
                             self._set_busy(False)
                             continue
                         self._set_busy(True)
