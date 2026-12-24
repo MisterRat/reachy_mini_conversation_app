@@ -57,6 +57,9 @@ PLAYBACK_DELAY_S = 0.3  # from sending audio to it coming out of the speaker
 ECHO_TAIL_S = 0.6  # the room's echo after Reachy stops
 HTTP_TIMEOUT = httpx.Timeout(120.0, connect=10.0)
 
+# In a response.create's metadata: say this text word for word, without the AI (books.py).
+READ_ALOUD = "read_aloud"
+
 # Realtime voice names some clients send by default, mapped to similar Kokoro voices.
 _VOICE_ALIASES = {
     "alloy": "af_alloy",
@@ -698,12 +701,18 @@ class Session:
         voice = self._voice(options)
         spoken: list[str] = []
         queue: asyncio.Queue[str | None] = asyncio.Queue()
-        speaker = asyncio.create_task(self._speak_worker(queue, response_id, item_id, voice, spoken))
+        aloud = str((options.get("metadata") or {}).get(READ_ALOUD) or "")
+        speaker = asyncio.create_task(self._speak_worker(queue, response_id, item_id, voice, spoken, bool(aloud)))
         text_so_far, pending, tool_calls = "", "", []
         status = "completed"
         try:
             try:
-                async for piece in self.backends.chat(self._messages(options), self._chat_tools(options)):
+                if aloud:  # a book: straight to the voice; the AI neither makes nor sees it
+                    for s in split_sentences(aloud, final=True)[0]:
+                        await queue.put(s)
+                async for piece in (
+                    _nothing() if aloud else self.backends.chat(self._messages(options), self._chat_tools(options))
+                ):
                     if "text" in piece:
                         text_so_far += piece["text"]
                         pending += piece["text"]
@@ -727,7 +736,7 @@ class Session:
             if not speaker.done():
                 speaker.cancel()
         output: list[dict[str, Any]] = []
-        if text_so_far.strip():
+        if text_so_far.strip() or aloud:
             await self.send(
                 {
                     "type": "response.output_audio.done",
@@ -751,9 +760,10 @@ class Session:
                 "id": item_id,
                 "type": "message",
                 "role": "assistant",
-                "content": [{"type": "output_text", "text": text_so_far.strip()}],
+                "content": [{"type": "output_text", "text": text_so_far.strip() or aloud}],
             }
-            self._add_item(message)
+            if not aloud:
+                self._add_item(message)
             output.append(message)
         for index, call in enumerate(tool_calls, start=len(output)):
             fn = call.get("function") or {}
@@ -780,7 +790,13 @@ class Session:
         await self.send({"type": "response.done", "response": self._response_json(response_id, status, output)})
 
     async def _speak_worker(
-        self, queue: asyncio.Queue[str | None], response_id: str, item_id: str, voice: str, spoken: list[str]
+        self,
+        queue: asyncio.Queue[str | None],
+        response_id: str,
+        item_id: str,
+        voice: str,
+        spoken: list[str],
+        word_for_word: bool = False,
     ) -> None:
         """Voice each sentence in order: its text first, then its audio (the app times gestures that way)."""
         base = {"response_id": response_id, "item_id": item_id, "output_index": 0, "content_index": 0}
@@ -792,7 +808,7 @@ class Session:
                     # A little silence after the last word, so the speaker doesn't clip it.
                     await self.send({"type": "response.output_audio.delta", **base, "delta": _silence(TAIL_SILENCE_S)})
                 return
-            text = speakable(sentence)
+            text = " ".join(sentence.split()) if word_for_word else speakable(sentence)
             if not text:
                 continue
             spoken.append(text)
@@ -900,6 +916,13 @@ class Session:
                     {"role": "tool", "tool_call_id": item.get("call_id"), "content": str(item.get("output") or "")}
                 )
         return _drop_unanswered_tool_calls(messages)
+
+
+async def _nothing() -> AsyncIterator[dict[str, Any]]:
+    """Give no pieces of a reply."""
+    none: list[dict[str, Any]] = []
+    for piece in none:
+        yield piece
 
 
 def _silence(seconds: float) -> str:

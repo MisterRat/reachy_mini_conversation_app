@@ -382,3 +382,25 @@ def test_recordings_older_than_a_day_are_deleted(tmp_path: Path) -> None:
     vb.save_heard(tmp_path, pcm, "new one", "20261221-100000-bbbb")
     assert [p.name for p in tmp_path.glob("*.wav")] == ["20261221-100000-bbbb.wav"]
     assert "old one" not in (tmp_path / "heard.jsonl").read_text()
+
+
+@pytest.mark.asyncio
+async def test_a_book_is_read_word_for_word() -> None:
+    """The text goes straight to the voice: the AI isn't asked, and doesn't find it in the conversation."""
+    servers = FakeServers([])
+    settings = _settings()
+    bridge = vb.VoiceBridge(settings, vad_factory=LoudVAD, transport=httpx.MockTransport(servers.handler))
+    await asyncio.to_thread(bridge.start)
+    text = 'He read [the note] *twice*.\nThen he said: "It is signed by nobody at all."'
+    try:
+        api = AsyncOpenAI(api_key="x", base_url="http://127.0.0.1/v1", websocket_base_url=settings.ws_url())
+        async with api.realtime.connect(model="m") as conn:
+            await conn.response.create(response={"metadata": {vb.READ_ALOUD: text}})
+            events = await _events_until(conn, "response.done")
+    finally:
+        bridge.stop()
+    said = [body["input"] for kind, body in servers.requests if kind == "tts"]
+    assert " ".join(said) == " ".join(text.split())
+    assert not [kind for kind, _body in servers.requests if kind == "llm"]
+    assert any(e.type == "response.output_audio.delta" for e in events)
+    assert events[-1].response.status == "completed"

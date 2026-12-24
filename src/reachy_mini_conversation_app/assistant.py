@@ -43,6 +43,7 @@ POLL_S = 1.0
 QUIET_GAP_S = 0.7  # silence before Reachy speaks up...
 CONVERSATION_GAP_S = 2.0  # ...longer in the middle of a conversation: the next sentence may be on its way
 CONVERSATION_S = 10.0
+BOOK_GAP_S = 1.2  # between two passages of a book, to hear "stop"
 SOMEONE_THERE_S = 60.0  # someone spoke this recently: they're there to hear what was missed
 RETRY_S = 20.0
 ANSWER_TIMEOUT_S = 30.0
@@ -191,11 +192,14 @@ class Announcer:
         someone_there: Callable[[], bool],
         clock: Callable[[], float] = time.monotonic,
         remark: Callable[[Callable[[], bool]], Awaitable[tuple[str, Callable[[], None]] | None]] | None = None,
+        read_on: Callable[[float], Awaitable[None]] | None = None,
     ) -> None:
         """*speak* returns whether it was said to its end; *can_speak(gap)* whether it's been silent that long.
 
         *remark(may_start)* gives something for the person in view, and what to do once they heard it.
+        *read_on(last_talk)* reads the next passage of a book, if one is being read.
         """
+        self._read_on = read_on
         self._remark = remark
         self._fetch, self._told = fetch, told
         self._can_speak, self._speak, self._someone_there = can_speak, speak, someone_there
@@ -218,7 +222,8 @@ class Announcer:
         elif missed and self._someone_there():
             said, text = missed, missed_prompt(missed, datetime.now(timezone()))
         else:
-            await self._step_remark()
+            if not await self._step_remark() and self._read_on is not None and self._can_speak(BOOK_GAP_S):
+                await self._read_on(self.last_talk)
             return
         if not self._can_speak(self._gap()):
             return
@@ -232,20 +237,21 @@ class Announcer:
         """Whether Reachy may bring something up by itself: allowed now, and not in the middle of a conversation."""
         return may_speak_first() and self._clock() - self.last_talk >= CONVERSATION_S
 
-    async def _step_remark(self) -> None:
-        """Give the person in view their messages, their briefing or a question, one at a time."""
+    async def _step_remark(self) -> bool:
+        """Give the person in view their messages, their briefing or a question; return whether there was one."""
         if self._remark is None or self._retry_at.get("remark", -math.inf) > self._clock():
-            return
+            return False
         if not self._can_speak(self._gap()):
-            return
+            return False
         found = await self._remark(self._may_start)
         if found is None or not self._can_speak(self._gap()):  # (gathering a briefing takes a moment)
-            return
+            return False
         text, heard = found
         if await self._speak(text):
             await asyncio.to_thread(heard)
         else:
             self._retry_at["remark"] = self._clock() + RETRY_S
+        return True
 
     async def run(self) -> None:
         """Keep looking until cancelled."""
