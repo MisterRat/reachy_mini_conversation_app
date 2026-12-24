@@ -1492,6 +1492,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                         self._turn_user_done_at = None
                         self._turn_response_created_at = None
                         self._turn_first_audio_at = None
+                        self._name_gate.speech_started(getattr(event, "item_id", None))
                         if not self._name_gate.enabled:
                             await self._interrupt_playback()
                         elif self._name_gate.may_interrupt():
@@ -1613,7 +1614,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                         if not transcript:
                             logger.debug("Ignoring empty user transcript")
                             continue
-                        if not self._name_gate.should_answer(transcript):
+                        if not self._name_gate.should_answer(transcript, getattr(event, "item_id", None)):
                             self._set_busy(False)
                             continue
                         self._set_busy(True)

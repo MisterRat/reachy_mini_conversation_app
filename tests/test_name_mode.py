@@ -292,3 +292,36 @@ def test_hears_the_name_while_it_is_still_being_said() -> None:
     assert not gate.hears_name("what's the")
     off = NameGate(NameModeSettings(enabled=False, name="Zoey"), clock=lambda: 0.0)
     assert not off.hears_name("Zoey")
+
+
+def test_a_follow_up_begun_in_time_is_answered_when_it_ends_late() -> None:
+    """The window may close while someone is still talking; a sentence begun after it still needs the name."""
+    now = [0.0]
+    gate = name_mode.NameGate(
+        name_mode.NameModeSettings(enabled=True, name="Gemma", follow_up_s=8.0), clock=lambda: now[0]
+    )
+    gate.reply_finished()
+    now[0] = 6.0
+    gate.speech_started("in-time")
+    now[0] = 9.0
+    gate.speech_started("late")
+    now[0] = 12.0
+    assert gate.should_answer("and what about the day after tomorrow?", "in-time")
+    assert not gate.should_answer("pass me the salt", "late")
+    assert not gate.should_answer("pass me the salt")
+
+
+@pytest.mark.asyncio
+async def test_the_session_remembers_when_a_sentence_began(monkeypatch: pytest.MonkeyPatch) -> None:
+    """End to end: the window closes between the start of the speech and its transcript."""
+    handler = _name_mode_session(
+        monkeypatch,
+        _FakeEvent("input_audio_buffer.speech_started", item_id="i1"),
+        _FakeEvent("conversation.item.input_audio_transcription.completed", transcript="and tomorrow?", item_id="i1"),
+    )
+    open_now = iter([True])
+    monkeypatch.setattr(handler._name_gate, "engaged", lambda: next(open_now, False))
+
+    await handler._run_realtime_session()
+
+    handler._safe_response_create.assert_awaited_once()
