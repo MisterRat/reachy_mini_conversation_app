@@ -97,6 +97,10 @@ def offered_local_tools(listed: list[str], explicit_toolset: bool) -> list[str]:
 
     if getattr(config, "FACES_ENABLED", False):
         wanted.extend(FACE_TOOLS)
+    from reachy_mini_conversation_app.assistant import AGENDA_TOOLS, agenda_supported
+
+    if agenda_supported():
+        wanted.extend(AGENDA_TOOLS)
     return [name for name in wanted if name not in listed]
 
 

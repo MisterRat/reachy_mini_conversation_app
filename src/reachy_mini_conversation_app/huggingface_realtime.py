@@ -52,9 +52,17 @@ from reachy_mini_conversation_app.gestures import (
     prepare_gesture_session,
     fetch_optimized_model_in_background,
 )
+from reachy_mini_conversation_app.assistant import (
+    SOMEONE_THERE_S,
+    ANSWER_TIMEOUT_S,
+    Announcer,
+    may_speak_first,
+    agenda_supported,
+)
 from reachy_mini_conversation_app.name_mode import NameGate
 from reachy_mini_conversation_app.name_mode import settings_from_env as name_mode_settings
 from reachy_mini_conversation_app.streaming import AdditionalOutputs, audio_to_int16
+from reachy_mini_conversation_app.daemon_api import daemon_request
 from reachy_mini_conversation_app.personality import answers_to_for
 from reachy_mini_conversation_app.audio.local_vad import SileroVAD
 from reachy_mini_conversation_app.tools.core_tools import (
@@ -766,11 +774,13 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
 
         def notify(text: str) -> None:
             # From the watcher's thread: queue the event on the conversation's loop.
-            asyncio.run_coroutine_threadsafe(self._inject_system_event(text), loop)
+            asyncio.run_coroutine_threadsafe(self._inject_system_event(text, speak=may_speak_first()), loop)
 
-        watcher = faces.FaceWatcher(
-            lambda: faces.FaceEngine(folder), store, self.deps.reachy_mini.media.get_frame, notify
-        )
+        def get_frame() -> Any:
+            listening = self.deps.listening
+            return None if listening is not None and listening.paused else self.deps.reachy_mini.media.get_frame()
+
+        watcher = faces.FaceWatcher(lambda: faces.FaceEngine(folder), store, get_frame, notify)
         self._face_watcher = watcher
         self.deps.faces = watcher
         watcher.start()
@@ -783,7 +793,64 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
         self._face_watcher = None
         self.deps.faces = None
 
-    async def _inject_system_event(self, text: str, response: dict[str, Any] | None = None) -> None:
+    def _start_announcer(self) -> None:
+        """Say what the robot's timers, alarms and reminders are for, if the robot keeps them."""
+
+        def fetch() -> dict[str, Any]:
+            if not agenda_supported():
+                return {}
+            answer = daemon_request(self.deps.reachy_mini, "/api/agenda")
+            return answer if isinstance(answer, dict) else {}
+
+        def told(item_id: str) -> None:
+            daemon_request(self.deps.reachy_mini, f"/api/agenda/items/{item_id}/told", method="POST", payload={})
+
+        def someone_there() -> bool:
+            faces = self.deps.faces
+            seen = faces is not None and faces.current is not None
+            return seen or time.monotonic() - announcer.last_talk < SOMEONE_THERE_S
+
+        announcer = Announcer(fetch, told, self._silent_for, self._announce, someone_there)
+        self._announcer = announcer
+        self._announcer_task: asyncio.Task[None] | None = asyncio.create_task(announcer.run(), name="announcer")
+
+    def _stop_announcer(self) -> None:
+        task = getattr(self, "_announcer_task", None)
+        if task is not None:
+            task.cancel()
+        self._announcer_task = None
+
+    def _silent_for(self, gap: float) -> bool:
+        """Whether nobody has talked for *gap* seconds, Reachy included, and nothing is being answered."""
+        now = time.monotonic()
+        if self._local_speech or self._server_speech:
+            self._last_sound_at = now
+        quiet_since = max(getattr(self, "_last_sound_at", 0.0), self._audio_ends_at())
+        idle = self._response_done_event.is_set() and self._pending_responses.empty() and not self._finishing_speech
+        return idle and now - quiet_since >= gap
+
+    async def _announce(self, text: str) -> bool:
+        """Have the AI say something by itself; True once it was heard to the end."""
+        if not self.connection:
+            return False
+        started = time.monotonic()
+        self._reply_audio_ends_at = 0.0
+        await self._inject_system_event(text)
+        while time.monotonic() - started < ANSWER_TIMEOUT_S:
+            await asyncio.sleep(0.1)
+            if self._reply_audio_ends_at > started:  # it is being said; back to 0 if someone talks over it
+                while self._reply_audio_ends_at > 0.0:
+                    if self._response_done_event.is_set() and time.monotonic() >= max(
+                        self._reply_audio_ends_at, self._audio_ends_at()
+                    ):
+                        return True
+                    await asyncio.sleep(0.1)
+                return False
+        return False
+
+    async def _inject_system_event(
+        self, text: str, response: dict[str, Any] | None = None, speak: bool = True
+    ) -> None:
         """Tell the model about an NFC event and ask it to respond."""
         if not self.connection:
             logger.debug("NFC event skipped, no active connection: %s", text)
@@ -795,7 +862,8 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                 "content": [{"type": "input_text", "text": text}],
             },
         )
-        await self._safe_response_create(response=response or {})
+        if speak:  # else the AI knows, and brings it up when it is talked to
+            await self._safe_response_create(response=response or {})
 
     async def inject_blank_nfc_tag(self) -> None:
         """Notify the LLM that a blank NFC tag has been detected."""
@@ -1380,6 +1448,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
 
             response_sender_task: asyncio.Task[None] | None = None
             self._start_faces()
+            self._start_announcer()
             try:
                 # Start the background tool manager
                 self.tool_manager.start_up(tool_callbacks=[self._handle_tool_result])
@@ -1520,6 +1589,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                             self._set_busy(False)
                             continue
                         self._set_busy(True)
+                        self._announcer.last_talk = time.monotonic()
 
                         self._turn_user_done_at = time.perf_counter()
                         self._turn_response_created_at = None
@@ -1676,6 +1746,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                             )
             finally:
                 self._stop_faces()
+                self._stop_announcer()
                 self.connection = None
                 self._reset_listening()
                 self._active_response_id = None

@@ -66,6 +66,21 @@ personality whose tools you haven't hand-picked (like Pollen's NFC personality t
 Optional: `REACHY_MINI_WEATHER_PLACE` (what to call home), `REACHY_MINI_WEATHER_UNITS`
 (`fahrenheit` or `celsius`). See `.env.example`.
 
+## Timers, lists, speaking first, not listening
+
+`assistant.py` and three tools every personality gets:
+
+- **`timers`** and **`lists`**: timers, alarms, reminders, shopping and other lists. The local-first
+  robot software keeps them and rings by itself (`/api/agenda`), so they work with this app closed;
+  the app sets them and says what they are for, once nobody is talking. With other robot software
+  the two tools aren't offered.
+- **`stop_listening`**: microphone and camera off in this app for some minutes, head down and
+  antennas folded meanwhile. Ends by itself, by touching an antenna, or from Studio; it outlives a
+  restart of the app. (Video or hold-to-talk that someone starts in Studio is separate.)
+- **Speaking first**: Reachy greets people it recognises by itself unless
+  `REACHY_MINI_SPEAK_FIRST=false`, or it is within `REACHY_MINI_QUIET_HOURS` (`22:00-07:00`; none by
+  default). What someone asked for, a timer or a reminder, is always said.
+
 ## Answer when it hears its name
 
 Off by default (`name_mode.py`). When on, the robot hears and transcribes everything but only
