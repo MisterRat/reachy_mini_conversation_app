@@ -15,6 +15,8 @@ from dataclasses import field, dataclass
 from reachy_mini import ReachyMini
 from reachy_mini_conversation_app.config import config, list_tool_module_names
 from reachy_mini_conversation_app.assistant import AGENDA_TOOLS
+from reachy_mini_conversation_app.household import TOOLS as HOUSEHOLD_TOOLS
+from reachy_mini_conversation_app.household import tool_refusal
 from reachy_mini_conversation_app.mcp_client import McpToolTimeoutError, McpToolInvocationError
 from reachy_mini_conversation_app.local_first import (
     FACE_TOOLS,
@@ -363,7 +365,7 @@ def _read_profile_tool_names(instance_path: str | Path | None) -> list[str]:
     elif ACCESSORY_PERSONALITY_TOOL_NAME in tool_names:
         # No reader: the tool cannot run, so never offer it even if a profile lists it.
         tool_names.remove(ACCESSORY_PERSONALITY_TOOL_NAME)
-    for needs_setup in (LOCAL_SEARCH_TOOL, LOCAL_WEATHER_TOOL, *FACE_TOOLS, *AGENDA_TOOLS):
+    for needs_setup in (LOCAL_SEARCH_TOOL, LOCAL_WEATHER_TOOL, *FACE_TOOLS, *AGENDA_TOOLS, *HOUSEHOLD_TOOLS):
         if needs_setup in tool_names:
             tool_names.remove(needs_setup)
     tool_names.extend(offered_local_tools(tool_names, False))
@@ -535,6 +537,10 @@ async def _dispatch_tool_call(tool_name: str, args: Dict[str, Any], deps: ToolDe
     tool = get_tools().get(tool_name)
     if not tool:
         return {"error": f"unknown tool: {tool_name}"}
+    refused = tool_refusal(tool_name, args, deps)
+    if refused:
+        logger.info("Tool refused: %s isn't for whoever is here", tool_name)
+        return {"error": refused}
     try:
         return await tool(deps, **args)
     except asyncio.CancelledError:
