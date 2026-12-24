@@ -77,21 +77,23 @@ def may_speak_first(now: datetime | None = None) -> bool:
 
 # ---------------------------------------------------------------- the robot's agenda
 
+UNREACHABLE_S = 10.0  # don't ask again right away: a refused connection takes seconds on Windows
 _supported: bool | None = None
+_ask_again_at = -math.inf
 
 
 def agenda_supported() -> bool:
     """Whether the robot software keeps an agenda (asked once; an older one, or Pollen's, does not)."""
-    global _supported
-    if _supported is None:
+    global _supported, _ask_again_at
+    if _supported is None and time.monotonic() >= _ask_again_at:
         try:
             with urllib.request.urlopen(AGENDA_URL, timeout=2.0):  # noqa: S310 - the robot's own API
                 _supported = True
         except urllib.error.HTTPError:
             _supported = False
-        except OSError:
-            return False  # not reachable just now: ask again next time
-    return _supported
+        except OSError:  # not reachable just now
+            _ask_again_at = time.monotonic() + UNREACHABLE_S
+    return bool(_supported)
 
 
 def parse_when(at: str, days: list[str], now: datetime) -> tuple[str, list[int]]:

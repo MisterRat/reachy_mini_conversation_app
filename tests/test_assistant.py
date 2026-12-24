@@ -322,3 +322,21 @@ def test_loop_survives_a_robot_that_does_not_answer(monkeypatch: pytest.MonkeyPa
 
     asyncio.run(main())
     assert len(looks) > 2
+
+
+def test_an_unreachable_robot_is_not_asked_again_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Loading the tools must not wait for a refused connection every time; later it is asked again."""
+    asked: list[str] = []
+
+    def refuse(url: str, timeout: float) -> None:
+        asked.append(url)
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr(assistant, "_supported", None)
+    monkeypatch.setattr(assistant, "_ask_again_at", 0.0)
+    monkeypatch.setattr(assistant.urllib.request, "urlopen", refuse)
+    assert not assistant.agenda_supported() and not assistant.agenda_supported()
+    assert len(asked) == 1
+    monkeypatch.setattr(assistant, "_ask_again_at", 0.0)
+    assert not assistant.agenda_supported()
+    assert len(asked) == 2
