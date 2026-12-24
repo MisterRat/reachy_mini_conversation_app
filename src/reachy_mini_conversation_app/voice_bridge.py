@@ -57,7 +57,7 @@ PLAYBACK_DELAY_S = 0.3  # from sending audio to it coming out of the speaker
 ECHO_TAIL_S = 0.6  # the room's echo after Reachy stops
 # With name mode on: how much of a sentence still being spoken is looked at for the name (samples, the
 # pre-roll included), so that Reachy can show at once that it heard it.
-EARLY_LOOKS = tuple(int(SAMPLE_RATE * s) for s in (1.0, 1.4, 1.9, 2.5, 3.5, 5.0))
+EARLY_LOOKS = tuple(int(SAMPLE_RATE * s) for s in (1.1, 1.8))
 # Set by the conversation: whether these words hold the robot's name; None or False with name mode off.
 name_listener: Callable[[str], bool] | None = None
 wants_name: Callable[[], bool] | None = None

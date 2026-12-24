@@ -244,7 +244,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
             thinking_time=lambda: self.deps.activities.thinking_time() if self.deps.activities else 0.0,
         )
         voice_bridge.name_listener = self._name_gate.hears_name
-        voice_bridge.wants_name = lambda: self._name_gate.enabled
+        voice_bridge.wants_name = lambda: self._name_gate.may_just_talk() is False
         self.deps.movement_manager.may_just_talk = self._name_gate.may_just_talk
         self._turn_first_audio_at: float | None = None
         self._startup_greeting_sent = False

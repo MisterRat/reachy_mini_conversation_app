@@ -438,3 +438,25 @@ async def test_the_name_is_reported_while_still_talking(monkeypatch: pytest.Monk
         worker.cancel()
         assert [e["type"].rsplit(".", 1)[-1] for e in session_events].count("delta") == 1
         assert session_events[-1]["type"].endswith("completed")
+
+
+@pytest.mark.asyncio
+async def test_other_talk_costs_two_short_looks_at_most(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A long sentence without the name (the TV) isn't sent again and again."""
+    servers = FakeServers([])
+
+    async def send(_event: dict[str, Any]) -> None:
+        pass
+
+    backends = vb.Backends(_settings(), httpx.AsyncClient(transport=httpx.MockTransport(servers.handler)))
+    monkeypatch.setattr(vb, "name_listener", lambda _text: False)
+    monkeypatch.setattr(vb, "wants_name", lambda: True)
+    session = vb.Session(send, backends, LoudVAD)
+    for level in (3000, 0, 3000):
+        for _ in range(100 if level else 1):
+            await session._on_audio(_pcm(level, 0.1))
+            await asyncio.sleep(0.002)
+    assert len(servers.requests) == 4  # two sentences
+    for _ in range(100):  # noise that isn't speech
+        await session._on_audio(_pcm(100, 0.1))
+    assert len(servers.requests) == 4
