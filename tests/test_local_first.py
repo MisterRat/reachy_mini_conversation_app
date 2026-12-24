@@ -20,6 +20,7 @@ DEFAULTED = (
     "HF_HUB_OFFLINE",
     "HF_HUB_DISABLE_TELEMETRY",
     "DO_NOT_TRACK",
+    "MEMORY_DREAMER_HF_MODEL",
     "TZ",
 )
 
@@ -60,6 +61,17 @@ def test_online_mode_sets_nothing(clean_env: pytest.MonkeyPatch) -> None:
     local_first.apply_offline_defaults()
 
     assert not any(name in os.environ for name in DEFAULTED)
+
+
+def test_conversation_memory_is_off(clean_env: pytest.MonkeyPatch) -> None:
+    """Pollen's coming memory of conversations is never offered, and has no AI service to send them to."""
+    local_first.apply_offline_defaults()
+    assert os.environ["MEMORY_DREAMER_HF_MODEL"] == "off"
+    for tool in ("recall_memory", "recall_memories", "note_topic", "save_topics", "save_scene"):
+        assert not local_first.tool_allowed(tool)
+    assert local_first.tool_allowed("remember")  # kept with the person it is about
+    clean_env.setenv("REACHY_MINI_OFFLINE", "0")
+    assert local_first.tool_allowed("save_topics")
 
 
 def test_pollen_space_tools_wait_for_the_switch(clean_env: pytest.MonkeyPatch) -> None:

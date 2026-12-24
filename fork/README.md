@@ -103,6 +103,12 @@ the app's own page, mDNS. `--online` turns offline mode off to prove the check n
 catches Pollen's session server and telemetry. Audio and video are off there (CI has no WebRTC
 plugin), so it covers start-up and the voice-backend connection, not a live conversation.
 
+**What the app keeps** is checked too (`fork/ci/kept_data.py`): every data file the code names is
+listed in `fork/ci/kept_data.txt` with what it holds. If an update from Pollen adds a new one, such
+as the conversation memory being worked on, the check fails until someone has looked at it. That
+memory keeps transcripts and has another AI service summarise them, so offline mode never offers
+its tools and gives it no service to use.
+
 Run it yourself (Linux, `sudo apt install strace`):
 
 ```
