@@ -1,0 +1,22 @@
+# Every data file the app's code names, reviewed: what it holds, and why that is fine.
+# <name> <what it holds>
+# Personal data must belong to a person in People Reachy knows, or be gone within 24 hours.
+
+gesture_heads.npz the gesture model (downloaded, no personal data)
+gesture_labels.json the gesture model's labels (no personal data)
+greeting.txt a personality's greeting, in Pollen's old layout
+heard.jsonl what Reachy heard, to check its microphone: off by default, last 10, 24 hours
+installed_tool_spaces.json the add-on tool servers the user added
+instructions.txt a personality's instructions, in Pollen's old layout
+listening.json until when Reachy isn't listening (a time, nothing else)
+memory.v1.json Pollen's old memory about "the user": this fork's tools don't write it, Studio lists and deletes it
+people.json People Reachy knows: names, faceprints and what each person told Reachy; managed person by person
+profile.md a personality
+profile_toolsets.json which tools each personality has
+profile_voices.json which voice each personality has
+settings.json the app's settings
+speech.wav the name of a sound sent to speech recognition (memory only, never a file)
+startup_settings.json the personality the app starts with
+tools.txt a personality's tools, in Pollen's old layout
+voice.txt a personality's voice, in Pollen's old layout
+voice_bridge.json the user's own AI and voice servers and their keys (readable by the app only)

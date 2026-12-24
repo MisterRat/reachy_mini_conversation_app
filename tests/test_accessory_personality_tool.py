@@ -48,12 +48,12 @@ def test_a_reader_offers_the_tool_to_a_profile_that_never_mentioned_it(profile: 
     assert ACCESSORY_PERSONALITY_TOOL_NAME in _read_profile_tool_names(tmp_path)
 
 
-def test_unticking_the_tool_actually_disables_it(profile: str, tmp_path: Path) -> None:
-    """An explicit toolset is a decision: the default must not override it."""
+def test_every_personality_gets_the_tool_while_a_reader_is_attached(profile: str, tmp_path: Path) -> None:
+    """Personalities don't limit tools any more: an old hand-picked list doesn't take it away."""
     set_accessory_personality_tool_available(True)
     write_profile_tool_override(profile, ["dance"], tmp_path)
 
-    assert ACCESSORY_PERSONALITY_TOOL_NAME not in _read_profile_tool_names(tmp_path)
+    assert ACCESSORY_PERSONALITY_TOOL_NAME in _read_profile_tool_names(tmp_path)
 
 
 def test_an_explicit_toolset_may_keep_the_tool(profile: str, tmp_path: Path) -> None:

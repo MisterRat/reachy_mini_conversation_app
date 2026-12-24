@@ -376,6 +376,10 @@ class Config:
     # Languages saved for one personality, keyed by canonical profile name; they win over the one above.
     PROFILE_LANGUAGES: dict[str, str] = {}
     MEMORY_ENABLED = _env_flag(MEMORY_ENABLED_ENV, default=True)
+    # How fast the voice server speaks: 0.5 (slow) to 2.0 (fast); sent as the realtime session's speed.
+    VOICE_SPEED = 1.0
+    # Face recognition (faces.py): off until switched on.
+    FACES_ENABLED = False
     CAMERA_ENABLED = _env_flag(CAMERA_ENABLED_ENV, default=True)
     LOCAL_VAD_ENABLED = _env_flag("LOCAL_VAD_ENABLED", default=True)
     LOCAL_BARGE_IN_ENABLED = _env_flag("LOCAL_BARGE_IN_ENABLED", default=True)
@@ -501,6 +505,8 @@ def refresh_runtime_config_from_env() -> None:
     config.LOCAL_BARGE_IN_ENABLED = _env_flag("LOCAL_BARGE_IN_ENABLED", default=True)
     config.GESTURES_ENABLED = _env_flag("GESTURES_ENABLED", default=True)
     config.GESTURES_LEVEL = _env_gestures_level()
+    config.VOICE_SPEED = 1.0
+    config.FACES_ENABLED = False
 
 
 # Files the app writes into its instance directory, migrated once when the
@@ -559,6 +565,19 @@ def resolve_instance_path(legacy: Path) -> Path:
         logger.warning("Instance path %s is unusable (%s); falling back to %s", target, exc, legacy)
         return legacy
     return target
+
+
+VOICE_SPEED_MIN = 0.5
+VOICE_SPEED_MAX = 2.0
+
+
+def normalize_voice_speed(value: object) -> float | None:
+    """Return a usable voice speed (clamped to 0.5-2.0), or None when *value* is not a number."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if value != value:  # NaN
+        return None
+    return round(min(VOICE_SPEED_MAX, max(VOICE_SPEED_MIN, float(value))), 2)
 
 
 def get_available_voices() -> list[str]:
