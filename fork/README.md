@@ -142,7 +142,8 @@ when a word sounds like the name; Studio shows them with a button to add it. Pro
 
 **The antennas show what Reachy is doing:** one at a time while it listens, both together as soon
 as it hears its name (partway through the sentence) and while it works on an answer, until it
-starts speaking. With name mode on, one after the other means "go on, no need for my name" and
+starts speaking. For that the built-in voice sends the beginning of a sentence for recognition while it
+is still being said, a few times at most. With name mode on, one after the other means "go on, no need for my name" and
 still antennas mean "say my name".
 
 ## Checked on every change

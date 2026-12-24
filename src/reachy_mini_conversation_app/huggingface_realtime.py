@@ -29,7 +29,7 @@ from openai.types.realtime import (
 from websockets.exceptions import ConnectionClosed, ConnectionClosedError
 from openai.types.realtime.realtime_audio_input_turn_detection_param import ServerVad
 
-from reachy_mini_conversation_app import household
+from reachy_mini_conversation_app import household, voice_bridge
 from reachy_mini_conversation_app.tools import core_tools
 from reachy_mini_conversation_app.config import (
     HF_LOCAL_CONNECTION_MODE,
@@ -243,6 +243,8 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
             also=lambda: answers_to_for(config.REACHY_MINI_CUSTOM_PROFILE),
             thinking_time=lambda: self.deps.activities.thinking_time() if self.deps.activities else 0.0,
         )
+        voice_bridge.name_listener = self._name_gate.hears_name
+        voice_bridge.wants_name = lambda: self._name_gate.enabled
         self.deps.movement_manager.may_just_talk = self._name_gate.may_just_talk
         self._turn_first_audio_at: float | None = None
         self._startup_greeting_sent = False
@@ -1614,6 +1616,8 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
 
                         if not transcript:
                             logger.debug("Ignoring empty user transcript")
+                            if self._name_gate.enabled:
+                                self._set_busy(False)  # it may have seemed to hear its name
                             continue
                         if not self._name_gate.should_answer(transcript, getattr(event, "item_id", None)):
                             self._set_busy(False)

@@ -404,3 +404,37 @@ async def test_a_book_is_read_word_for_word() -> None:
     assert not [kind for kind, _body in servers.requests if kind == "llm"]
     assert any(e.type == "response.output_audio.delta" for e in events)
     assert events[-1].response.status == "completed"
+
+
+@pytest.mark.asyncio
+async def test_the_name_is_reported_while_still_talking(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With name mode on, the name shows before the sentence ends; with it off, nothing extra is recognised."""
+    servers = FakeServers([])
+    session_events: list[dict[str, Any]] = []
+
+    async def send(event: dict[str, Any]) -> None:
+        session_events.append(event)
+
+    backends = vb.Backends(_settings(), httpx.AsyncClient(transport=httpx.MockTransport(servers.handler)))
+    monkeypatch.setattr(vb, "name_listener", lambda text: "Reachy" in text)
+    for on in (True, False):
+        servers.requests.clear()
+        session_events.clear()
+        monkeypatch.setattr(vb, "wants_name", lambda value=on: value)
+        session = vb.Session(send, backends, LoudVAD)
+        session.create_response = False
+        for _ in range(12):  # 1.2 s, and still talking
+            await session._on_audio(_pcm(3000, 0.1))
+            await asyncio.sleep(0.01)
+        kinds = [e["type"].rsplit(".", 1)[-1] for e in session_events]
+        assert kinds == (["speech_started", "delta"] if on else ["speech_started"])
+        for _ in range(40):  # it goes on: the name was heard, so nobody looks again
+            await session._on_audio(_pcm(3000, 0.1))
+            await asyncio.sleep(0)
+        assert len(servers.requests) == (1 if on else 0)
+        worker = asyncio.create_task(session._turn_worker())
+        await session._on_audio(_pcm(0, 0.1))
+        await asyncio.sleep(0.1)
+        worker.cancel()
+        assert [e["type"].rsplit(".", 1)[-1] for e in session_events].count("delta") == 1
+        assert session_events[-1]["type"].endswith("completed")

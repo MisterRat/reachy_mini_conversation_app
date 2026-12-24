@@ -157,12 +157,13 @@ class BreathingMove(Move):  # type: ignore
         target = _antenna_targets(mode, t, self.antenna_frequency)
         dt = 0.0 if self._last_t is None else max(0.0, t - self._last_t)
         self._last_t = t
-        step = min(1.0, dt / ANTENNA_EASE_S)
+        step = min(1.0, dt / (ANTENNA_START_S if mode == "both" else ANTENNA_EASE_S))
         self._gains = self._gains + (target - self._gains) * step
         return self._gains
 
 
 ANTENNA_EASE_S = 0.6  # how fast an antenna starts or stops swaying
+ANTENNA_START_S = 0.15  # both at once: "I heard my name" has to show straight away
 
 
 ANTENNA_PAUSE_S = 5.0  # rest between one antenna's move and the other's while it listens
