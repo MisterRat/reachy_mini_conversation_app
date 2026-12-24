@@ -65,6 +65,7 @@ from reachy_mini_conversation_app.name_mode import settings_from_env as name_mod
 from reachy_mini_conversation_app.streaming import AdditionalOutputs, audio_to_int16
 from reachy_mini_conversation_app.daemon_api import daemon_request
 from reachy_mini_conversation_app.personality import answers_to_for
+from reachy_mini_conversation_app.voice_bridge import READ_ALOUD
 from reachy_mini_conversation_app.audio.local_vad import SileroVAD
 from reachy_mini_conversation_app.tools.core_tools import (
     ACCESSORY_PERSONALITY_TOOL_NAME,
@@ -240,6 +241,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
             name_mode_settings(),
             speaking_until=self._audio_ends_at,
             also=lambda: answers_to_for(config.REACHY_MINI_CUSTOM_PROFILE),
+            thinking_time=lambda: self.deps.activities.thinking_time() if self.deps.activities else 0.0,
         )
         self._turn_first_audio_at: float | None = None
         self._startup_greeting_sent = False
@@ -812,9 +814,19 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
             return seen or time.monotonic() - announcer.last_talk < SOMEONE_THERE_S
 
         async def remark(may_start: Callable[[], bool]) -> tuple[str, Callable[[], None]] | None:
-            return await household.next_remark(self.deps, may_start)
+            busy = self.deps.activities is not None and self.deps.activities.running is not None
+            return await household.next_remark(self.deps, lambda: not busy and may_start())
 
-        announcer = Announcer(fetch, told, self._silent_for, self._announce, someone_there, remark=remark)
+        async def read_on(last_talk: float) -> None:
+            if self.deps.reader is not None and getattr(self, "_via_bridge", False):
+                await self.deps.reader.step(self._read_aloud, last_talk)
+
+        if self.deps.reader is not None:
+            loop = asyncio.get_running_loop()
+            self.deps.reader.on_touch = lambda: asyncio.run_coroutine_threadsafe(self.interrupt(), loop)
+        announcer = Announcer(
+            fetch, told, self._silent_for, self._announce, someone_there, remark=remark, read_on=read_on
+        )
         self._announcer = announcer
         self._announcer_task: asyncio.Task[None] | None = asyncio.create_task(announcer.run(), name="announcer")
 
@@ -840,6 +852,18 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
         started = time.monotonic()
         self._reply_audio_ends_at = 0.0
         await self._inject_system_event(text)
+        return await self._heard_to_the_end(started)
+
+    async def _read_aloud(self, text: str) -> bool:
+        """Say *text* word for word (only the built-in voice can); True once it was heard to the end."""
+        if not self.connection:
+            return False
+        started = time.monotonic()
+        self._reply_audio_ends_at = 0.0
+        await self._safe_response_create(response={"metadata": {READ_ALOUD: text}})
+        return await self._heard_to_the_end(started)
+
+    async def _heard_to_the_end(self, started: float) -> bool:
         while time.monotonic() - started < ANSWER_TIMEOUT_S:
             await asyncio.sleep(0.1)
             if self._reply_audio_ends_at > started:  # it is being said; back to 0 if someone talks over it

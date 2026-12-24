@@ -2,6 +2,7 @@
 # <name> <what it holds>
 # Personal data must belong to a person in People Reachy knows, or be gone within 24 hours.
 
+bookmarks.json the place in each book, until the book is deleted
 calendar.json the links of the household's calendars (secrets, readable by the app only); never the events
 gesture_heads.npz the gesture model (downloaded, no personal data)
 gesture_labels.json the gesture model's labels (no personal data)

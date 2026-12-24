@@ -101,6 +101,21 @@ mistaken, and with face recognition off Reachy can't tell people apart, so every
 Messages and follow-ups are kept on the person's entry in `people.json` and deleted once said, after 30
 days, or with the person.
 
+## Reading books aloud
+
+`books.py` and the **`read_book`** tool, offered once Studio has put a book in `books/` (chapters of short
+passages as JSON) and the built-in voice is used. The text goes straight to the voice (`read_aloud` in a
+`response.create`'s metadata, see `voice_bridge.py`), never through the AI, so it is read word for word. Between
+passages Reachy listens; touching an antenna stops it. Bookmarks are kept in `books/bookmarks.json`.
+
+## Cooking, games and language practice
+
+`activities.py` and the **`activity`** tool (`REACHY_MINI_ACTIVITIES=true`, off by default): cooking a recipe step
+by step, trivia, twenty questions, rock paper scissors, practising a language. The AI gets the rules of an activity
+only when it starts. The app keeps the steps, the score and the secret word, and picks rock, paper or scissors, all in
+memory only. During a game Reachy doesn't bring up things of its own, and with name mode on there are 45 seconds to
+answer without its name.
+
 ## Answer when it hears its name
 
 Off by default (`name_mode.py`). When on, the robot hears and transcribes everything but only

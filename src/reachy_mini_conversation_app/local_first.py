@@ -104,6 +104,14 @@ def offered_local_tools(listed: list[str], explicit_toolset: bool) -> list[str]:
     from reachy_mini_conversation_app.household import offered_tools
 
     wanted.extend(offered_tools())
+    from reachy_mini_conversation_app.books import BOOK_TOOL, books_ready
+
+    if books_ready(config.INSTANCE_PATH):
+        wanted.append(BOOK_TOOL)
+    from reachy_mini_conversation_app.activities import ACTIVITY_TOOL, activities_on
+
+    if activities_on():
+        wanted.append(ACTIVITY_TOOL)
     return [name for name in wanted if name not in listed]
 
 

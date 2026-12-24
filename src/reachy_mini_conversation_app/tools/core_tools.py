@@ -13,10 +13,12 @@ from pathlib import Path
 from dataclasses import field, dataclass
 
 from reachy_mini import ReachyMini
+from reachy_mini_conversation_app.books import BOOK_TOOL
 from reachy_mini_conversation_app.config import config, list_tool_module_names
 from reachy_mini_conversation_app.assistant import AGENDA_TOOLS
 from reachy_mini_conversation_app.household import TOOLS as HOUSEHOLD_TOOLS
 from reachy_mini_conversation_app.household import tool_refusal
+from reachy_mini_conversation_app.activities import ACTIVITY_TOOL
 from reachy_mini_conversation_app.mcp_client import McpToolTimeoutError, McpToolInvocationError
 from reachy_mini_conversation_app.local_first import (
     FACE_TOOLS,
@@ -63,6 +65,10 @@ class ToolDependencies:
     faces: Any | None = None
     # Whether the microphone and camera may be used (assistant.Listening)
     listening: Any | None = None
+    # What reads books aloud (books.Reader)
+    reader: Any | None = None
+    # The game, recipe or practice going on (activities.Activities)
+    activities: Any | None = None
 
 
 class ToolSpec(TypedDict):
@@ -365,7 +371,15 @@ def _read_profile_tool_names(instance_path: str | Path | None) -> list[str]:
     elif ACCESSORY_PERSONALITY_TOOL_NAME in tool_names:
         # No reader: the tool cannot run, so never offer it even if a profile lists it.
         tool_names.remove(ACCESSORY_PERSONALITY_TOOL_NAME)
-    for needs_setup in (LOCAL_SEARCH_TOOL, LOCAL_WEATHER_TOOL, *FACE_TOOLS, *AGENDA_TOOLS, *HOUSEHOLD_TOOLS):
+    for needs_setup in (
+        LOCAL_SEARCH_TOOL,
+        LOCAL_WEATHER_TOOL,
+        *FACE_TOOLS,
+        *AGENDA_TOOLS,
+        *HOUSEHOLD_TOOLS,
+        BOOK_TOOL,
+        ACTIVITY_TOOL,
+    ):
         if needs_setup in tool_names:
             tool_names.remove(needs_setup)
     tool_names.extend(offered_local_tools(tool_names, False))

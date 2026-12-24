@@ -222,6 +222,19 @@ def run(
         instance_path, pose_mover(movement_manager), lambda: robot.get_present_antenna_joint_positions()
     )
 
+    from reachy_mini_conversation_app.books import Reader
+    from reachy_mini_conversation_app.activities import Activities
+
+    deps.activities = Activities()
+
+    deps.reader = Reader(
+        instance_path,
+        lambda: (
+            robot.get_present_antenna_joint_positions(),
+            movement_manager.get_status()["last_commanded_pose"]["antennas"],
+        ),
+    )
+
     def build_handler() -> ConversationHandler:
         """Build a Hugging Face realtime handler for the current runtime config."""
         from reachy_mini_conversation_app.huggingface_realtime import HuggingFaceRealtimeHandler
