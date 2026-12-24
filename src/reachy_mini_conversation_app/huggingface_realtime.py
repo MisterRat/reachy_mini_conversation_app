@@ -241,6 +241,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
             name_mode_settings(),
             speaking_until=self._audio_ends_at,
             also=lambda: answers_to_for(config.REACHY_MINI_CUSTOM_PROFILE),
+            thinking_time=lambda: self.deps.activities.thinking_time() if self.deps.activities else 0.0,
         )
         self._turn_first_audio_at: float | None = None
         self._startup_greeting_sent = False
@@ -813,7 +814,8 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
             return seen or time.monotonic() - announcer.last_talk < SOMEONE_THERE_S
 
         async def remark(may_start: Callable[[], bool]) -> tuple[str, Callable[[], None]] | None:
-            return await household.next_remark(self.deps, may_start)
+            busy = self.deps.activities is not None and self.deps.activities.running is not None
+            return await household.next_remark(self.deps, lambda: not busy and may_start())
 
         async def read_on(last_talk: float) -> None:
             if self.deps.reader is not None and getattr(self, "_via_bridge", False):

@@ -18,6 +18,7 @@ from reachy_mini_conversation_app.config import config, list_tool_module_names
 from reachy_mini_conversation_app.assistant import AGENDA_TOOLS
 from reachy_mini_conversation_app.household import TOOLS as HOUSEHOLD_TOOLS
 from reachy_mini_conversation_app.household import tool_refusal
+from reachy_mini_conversation_app.activities import ACTIVITY_TOOL
 from reachy_mini_conversation_app.mcp_client import McpToolTimeoutError, McpToolInvocationError
 from reachy_mini_conversation_app.local_first import (
     FACE_TOOLS,
@@ -66,6 +67,8 @@ class ToolDependencies:
     listening: Any | None = None
     # What reads books aloud (books.Reader)
     reader: Any | None = None
+    # The game, recipe or practice going on (activities.Activities)
+    activities: Any | None = None
 
 
 class ToolSpec(TypedDict):
@@ -375,6 +378,7 @@ def _read_profile_tool_names(instance_path: str | Path | None) -> list[str]:
         *AGENDA_TOOLS,
         *HOUSEHOLD_TOOLS,
         BOOK_TOOL,
+        ACTIVITY_TOOL,
     ):
         if needs_setup in tool_names:
             tool_names.remove(needs_setup)

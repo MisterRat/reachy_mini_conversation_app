@@ -108,6 +108,10 @@ def offered_local_tools(listed: list[str], explicit_toolset: bool) -> list[str]:
 
     if books_ready(config.INSTANCE_PATH):
         wanted.append(BOOK_TOOL)
+    from reachy_mini_conversation_app.activities import ACTIVITY_TOOL, activities_on
+
+    if activities_on():
+        wanted.append(ACTIVITY_TOOL)
     return [name for name in wanted if name not in listed]
 
 

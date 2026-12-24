@@ -223,6 +223,9 @@ def run(
     )
 
     from reachy_mini_conversation_app.books import Reader
+    from reachy_mini_conversation_app.activities import Activities
+
+    deps.activities = Activities()
 
     deps.reader = Reader(
         instance_path,

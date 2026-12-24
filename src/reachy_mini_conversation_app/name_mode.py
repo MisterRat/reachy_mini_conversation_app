@@ -132,8 +132,11 @@ class NameGate:
         clock: Callable[[], float] = time.monotonic,
         speaking_until: Callable[[], float] | None = None,
         also: Callable[[], Sequence[str]] | None = None,
+        thinking_time: Callable[[], float] | None = None,
     ) -> None:
         """Start with no conversation going.
+
+        ``thinking_time`` gives a longer follow-up window while a game is being played.
 
         ``speaking_until`` gives the clock time at which the robot's audio finishes
         playing: a reply is made well before it has been heard, so the follow-up
@@ -142,6 +145,7 @@ class NameGate:
         self.settings = settings
         self._clock = clock
         self._also = also or (lambda: ())
+        self._thinking_time = thinking_time or (lambda: 0.0)
         #: The last sentences not answered for want of the name (shown in Studio, to add a spelling).
         self.ignored: deque[dict[str, object]] = deque(maxlen=10)
         self._speaking_until = speaking_until
@@ -154,6 +158,9 @@ class NameGate:
         """Whether the mode is on."""
         return self.settings.enabled
 
+    def _window(self) -> float:
+        return max(self.settings.follow_up_s, self._thinking_time())
+
     def engaged(self) -> bool:
         """Return True while the robot is replying or inside the follow-up window after a reply."""
         if self._replying:
@@ -162,7 +169,7 @@ class NameGate:
         if now < self._follow_up_until:
             return True
         if self._replied and self._speaking_until is not None:
-            return now < self._speaking_until() + self.settings.follow_up_s
+            return now < self._speaking_until() + self._window()
         return False
 
     def hears_name(self, partial: str) -> bool:
@@ -206,7 +213,7 @@ class NameGate:
         self._replying = False
         if self.enabled:
             self._replied = True
-            self._follow_up_until = self._clock() + self.settings.follow_up_s
+            self._follow_up_until = self._clock() + self._window()
 
     def server_vad(self, default: ServerVad) -> ServerVad:
         """Return the server-VAD settings: ``default``, or in the mode transcribe everything and answer only when asked."""
