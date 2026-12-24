@@ -29,7 +29,7 @@ from openai.types.realtime import (
 from websockets.exceptions import ConnectionClosed, ConnectionClosedError
 from openai.types.realtime.realtime_audio_input_turn_detection_param import ServerVad
 
-from reachy_mini_conversation_app import household
+from reachy_mini_conversation_app import household, name_listener
 from reachy_mini_conversation_app.tools import core_tools
 from reachy_mini_conversation_app.config import (
     HF_LOCAL_CONNECTION_MODE,
@@ -94,6 +94,7 @@ logger = logging.getLogger(__name__)
 _RESPONSE_DONE_TIMEOUT: Final[float] = 30.0
 _RESPONSE_REJECTION_RETRY_DELAY: Final[float] = 0.5
 # A microphone frame that cannot be sent for this long means a dead link.
+NAME_HEARD_HOLD_S = 3.0  # antennas after hearing the name, when no sentence follows
 AUDIO_SEND_TIMEOUT_S: Final[float] = 5.0
 # The gesture model loads this long after the first reply has finished playing, checked at this interval.
 _GESTURE_LOAD_MARGIN_S: Final[float] = 0.5
@@ -244,6 +245,10 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
             thinking_time=lambda: self.deps.activities.thinking_time() if self.deps.activities else 0.0,
         )
         self.deps.movement_manager.may_just_talk = self._name_gate.may_just_talk
+        # Hears the name in the sound itself, so the antennas can react while you are still talking.
+        self._name_listener: name_listener.NameListener | None = None
+        self._name_heard_check: asyncio.TimerHandle | None = None
+        self._someone_talking = False
         self._turn_first_audio_at: float | None = None
         self._startup_greeting_sent = False
         self._in_flight_tool_calls: set[str] = set()
@@ -390,6 +395,45 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
         set_busy = getattr(self.deps.movement_manager, "set_busy", None)
         if callable(set_busy):
             set_busy(busy)
+
+    def _listen_for_name(self, rate: int, sound: NDArray[np.int16]) -> None:
+        """Hand microphone sound to the name listener (name mode only), starting it the first time."""
+        if self._name_listener is None:
+            if not self._name_gate.enabled or not name_listener.enabled_from_env():
+                return
+            loop = asyncio.get_running_loop()
+
+            def heard(_name: str) -> None:
+                try:
+                    loop.call_soon_threadsafe(self._on_name_heard)
+                except RuntimeError:
+                    pass  # the app is closing
+
+            self._name_listener = name_listener.NameListener(self._name_gate.names, heard)
+            self._name_listener.start()
+        self._name_listener.feed(sound, rate)
+
+    def _on_name_heard(self) -> None:
+        """Show at once that Reachy heard its name. Whether it answers is still decided from the text."""
+        self._set_busy(True)
+        self._check_name_heard_later(NAME_HEARD_HOLD_S)
+
+    def _check_name_heard_later(self, delay: float, checks: int = 10) -> None:
+        self._forget_name_heard()
+
+        def check() -> None:
+            self._name_heard_check = None
+            if self._someone_talking and checks > 0:
+                self._check_name_heard_later(NAME_HEARD_HOLD_S, checks - 1)  # still talking, or being recognised
+            else:
+                self._set_busy(False)  # no sentence came of it
+
+        self._name_heard_check = asyncio.get_running_loop().call_later(delay, check)
+
+    def _forget_name_heard(self) -> None:
+        if self._name_heard_check is not None:
+            self._name_heard_check.cancel()
+            self._name_heard_check = None
 
     def _set_listening(self, *, local: bool | None = None, server: bool | None = None) -> None:
         if local is not None:
@@ -1494,6 +1538,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                         self._turn_response_created_at = None
                         self._turn_first_audio_at = None
                         self._name_gate.speech_started(getattr(event, "item_id", None))
+                        self._someone_talking = True
                         if not self._name_gate.enabled:
                             await self._interrupt_playback()
                         elif self._name_gate.may_interrupt():
@@ -1608,6 +1653,8 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                         raw_transcript = event.transcript or ""
                         transcript = raw_transcript.strip()
                         logger.debug("User transcript: %s", raw_transcript)
+                        self._someone_talking = False
+                        self._forget_name_heard()  # from here on the text decides
                         self._set_listening(server=False)
 
                         await self._cancel_partial_transcript_task()
@@ -1829,6 +1876,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
 
         # Cast if needed
         audio_frame = audio_to_int16(audio_frame)
+        self._listen_for_name(sample_rate, audio_frame)
 
         connection = self.connection
         if connection:
@@ -1885,6 +1933,10 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
         """Shutdown the handler."""
         self._session_restart_requested = False
         self._reset_listening()
+        self._forget_name_heard()
+        listener, self._name_listener = self._name_listener, None
+        if listener is not None:
+            await asyncio.to_thread(listener.stop)
         self._local_vad = None
         # Unblock the response sender worker so it can exit
         self._response_done_event.set()

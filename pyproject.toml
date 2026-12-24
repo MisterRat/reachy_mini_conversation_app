@@ -91,7 +91,7 @@ reachy_talk_data = [
 
 [tool.ruff]
 line-length = 119
-exclude = [".venv", "dist", "build", "**/__pycache__", "*.egg-info", ".mypy_cache", ".pytest_cache"]
+exclude = ["scripts/name_listener/train.py", ".venv", "dist", "build", "**/__pycache__", "*.egg-info", ".mypy_cache", ".pytest_cache"]
 
 [tool.ruff.lint]
 select = [

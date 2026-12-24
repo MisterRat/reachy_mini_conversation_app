@@ -177,15 +177,16 @@ class NameGate:
         """Whether a sentence begun now is answered without the name; None with the mode off."""
         return self.engaged() if self.enabled else None
 
+    def names(self) -> list[str]:
+        """Return everything it answers to right now: its name and the personality's other spellings."""
+        try:
+            return [self.settings.name, *self._also()]
+        except Exception:  # noqa: BLE001 - a bad personality file never stops the robot listening
+            return [self.settings.name]
+
     def hears_name(self, partial: str) -> bool:
         """Whether a sentence still being spoken already has the name in it (or another spelling of it)."""
-        if not self.enabled:
-            return False
-        try:
-            also = list(self._also())
-        except Exception:  # noqa: BLE001 - a bad personality file never stops the robot listening
-            also = []
-        return heard_any(partial, self.settings.name, also)
+        return self.enabled and heard_any(partial, self.settings.name, self.names()[1:])
 
     def speech_started(self, item_id: str | None) -> None:
         """Note that someone began to talk: what counts is that they began in time.
@@ -199,11 +200,7 @@ class NameGate:
         """Return True when the robot should answer this sentence (always, with the mode off)."""
         if not self.enabled:
             return True
-        try:
-            also = list(self._also())
-        except Exception:  # noqa: BLE001 - a bad personality file never stops the robot listening
-            also = []
-        if heard_any(transcript, self.settings.name, also):
+        if heard_any(transcript, self.settings.name, self.names()[1:]):
             return True
         if self.engaged() or (item_id is not None and item_id in self._begun_in_time):
             return True

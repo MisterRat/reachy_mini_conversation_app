@@ -22,7 +22,7 @@ from reachy_mini import ReachyMini
 from reachy_mini.io.jsonrpc import JsonRpcError
 from reachy_mini.apps.jsonrpc_server import JsonRpcServer
 from reachy_mini.media.media_manager import MediaBackend
-from reachy_mini_conversation_app import feeds, household
+from reachy_mini_conversation_app import feeds, household, name_listener
 from reachy_mini_conversation_app.config import (
     HF_BACKEND,
     LOCKED_PROFILE,
@@ -511,8 +511,17 @@ class LocalStream:
                 "personality": profile,
                 "answers_to": list(answers_to_for(profile)),
                 "ignored": list(reversed(g.ignored)) if g else [],
+                "listener": name_listener.enabled_from_env(),
             }
 
+        async def _hearing(params: dict[str, Any]) -> dict[str, Any]:
+            """Say how well names can be heard in the sound itself: the given ones, or those in use."""
+            g = gate()
+            asked = params.get("names")
+            names = [str(n)[:60] for n in asked[:8]] if isinstance(asked, list) else (g.names() if g else [])
+            return {"names": await asyncio.to_thread(name_listener.about, names)}
+
+        rpc.register("name.hearing", _hearing)
         # Adding a spelling is a personality change: Studio saves it (its settings file is the master copy).
         rpc.register("name.ignored", _ignored)
 
