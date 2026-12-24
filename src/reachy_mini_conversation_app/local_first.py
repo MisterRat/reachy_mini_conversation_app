@@ -8,6 +8,9 @@ same switch as the local-first daemon). While it is on:
 * Hugging Face downloads come from the local cache only, without telemetry,
 * ``get_time`` uses the robot's own timezone instead of a public-IP lookup,
 * the Silero VAD model is copied from the package instead of downloaded,
+* Pollen's coming conversation memory (transcripts and notes kept outside People
+  Reachy knows, summarised by another AI service) is off: its tools are never
+  offered and it has no service to send anything to,
 * Pollen's tool Spaces (web search, weather, Pollen docs on Hugging Face) are
   skipped unless ``REACHY_MINI_POLLEN_CLOUD_TOOLS`` is truthy.
 
@@ -44,6 +47,8 @@ WEATHER_LOCATION_ENV = "REACHY_MINI_WEATHER_LOCATION"
 LOCAL_SEARCH_TOOL = "local_web_search"
 LOCAL_WEATHER_TOOL = "local_weather"
 FACE_TOOLS = ("remember_person", "update_person", "forget_person")
+# Pollen's unreleased memory (branches of Dec 2026): these write or read notes about conversations.
+CONVERSATION_MEMORY_TOOLS = frozenset({"recall_memory", "recall_memories", "note_topic", "save_topics", "save_scene"})
 TOKEN_COOKIE = "reachy_token"
 TOKEN_QUERY = "token"
 POLLEN_SPACE_ALIAS_PREFIX = "pollen_robotics_"
@@ -72,7 +77,9 @@ def pollen_cloud_tools_enabled() -> bool:
 
 
 def tool_allowed(tool_name: str) -> bool:
-    """Return False for a tool of Pollen's preinstalled Spaces while those are switched off."""
+    """Return False for a tool that is switched off here: Pollen's Spaces, Pollen's conversation memory."""
+    if tool_name in CONVERSATION_MEMORY_TOOLS and offline_mode():
+        return False
     # Space tools are named <space alias>__<tool>, and Pollen's aliases start with its owner name.
     return not tool_name.startswith(POLLEN_SPACE_ALIAS_PREFIX) or "__" not in tool_name or pollen_cloud_tools_enabled()
 
@@ -138,6 +145,7 @@ def apply_offline_defaults() -> None:
     os.environ.setdefault("HF_HUB_OFFLINE", "1")
     os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
     os.environ.setdefault("DO_NOT_TRACK", "1")
+    os.environ.setdefault("MEMORY_DREAMER_HF_MODEL", "off")
     os.environ.setdefault("TZ", system_timezone() or "UTC")
 
 

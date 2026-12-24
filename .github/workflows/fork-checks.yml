@@ -4,6 +4,7 @@
 # - Conversation app on the simulated robot: the local-first daemon (MisterRat/reachy_mini) in
 #   mockup simulation, then the app with default settings for 60 s under strace. Only local
 #   traffic is allowed (fork/ci/app_check.py).
+# - Nothing new is kept about people: every data file is listed and explained (fork/ci/kept_data.txt).
 # - Full gate (ruff, mypy, pytest), the one fork releases depend on (Pollen's own
 #   workflows can't be called from the release job).
 name: Fork checks
@@ -94,6 +95,8 @@ jobs:
           from huggingface_hub import snapshot_download
           snapshot_download(repo_id='pollen-robotics/reachy-mini-emotions-library', repo_type='dataset', etag_timeout=120, max_workers=4)
           "
+      - name: Nothing new is kept about people
+        run: uv run --no-sync python fork/ci/kept_data.py
       - name: Ruff
         run: uv run --no-sync ruff check . && uv run --no-sync ruff format --check .
       - name: Mypy
