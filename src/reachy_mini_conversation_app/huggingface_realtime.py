@@ -29,6 +29,7 @@ from openai.types.realtime import (
 from websockets.exceptions import ConnectionClosed, ConnectionClosedError
 from openai.types.realtime.realtime_audio_input_turn_detection_param import ServerVad
 
+from reachy_mini_conversation_app import household
 from reachy_mini_conversation_app.tools import core_tools
 from reachy_mini_conversation_app.config import (
     HF_LOCAL_CONNECTION_MODE,
@@ -810,7 +811,10 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
             seen = faces is not None and faces.current is not None
             return seen or time.monotonic() - announcer.last_talk < SOMEONE_THERE_S
 
-        announcer = Announcer(fetch, told, self._silent_for, self._announce, someone_there)
+        async def remark(may_start: Callable[[], bool]) -> tuple[str, Callable[[], None]] | None:
+            return await household.next_remark(self.deps, may_start)
+
+        announcer = Announcer(fetch, told, self._silent_for, self._announce, someone_there, remark=remark)
         self._announcer = announcer
         self._announcer_task: asyncio.Task[None] | None = asyncio.create_task(announcer.run(), name="announcer")
 

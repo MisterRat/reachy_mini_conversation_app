@@ -101,6 +101,9 @@ def offered_local_tools(listed: list[str], explicit_toolset: bool) -> list[str]:
 
     if agenda_supported():
         wanted.extend(AGENDA_TOOLS)
+    from reachy_mini_conversation_app.household import offered_tools
+
+    wanted.extend(offered_tools())
     return [name for name in wanted if name not in listed]
 
 

@@ -190,8 +190,13 @@ class Announcer:
         speak: Callable[[str], Awaitable[bool]],
         someone_there: Callable[[], bool],
         clock: Callable[[], float] = time.monotonic,
+        remark: Callable[[Callable[[], bool]], Awaitable[tuple[str, Callable[[], None]] | None]] | None = None,
     ) -> None:
-        """*speak* returns whether it was said to its end; *can_speak(gap)* whether it's been silent that long."""
+        """*speak* returns whether it was said to its end; *can_speak(gap)* whether it's been silent that long.
+
+        *remark(may_start)* gives something for the person in view, and what to do once they heard it.
+        """
+        self._remark = remark
         self._fetch, self._told = fetch, told
         self._can_speak, self._speak, self._someone_there = can_speak, speak, someone_there
         self._clock = clock
@@ -213,6 +218,7 @@ class Announcer:
         elif missed and self._someone_there():
             said, text = missed, missed_prompt(missed, datetime.now(timezone()))
         else:
+            await self._step_remark()
             return
         if not self._can_speak(self._gap()):
             return
@@ -221,6 +227,25 @@ class Announcer:
             if done:
                 await asyncio.to_thread(self._told, item["id"])
             self._retry_at[item["id"]] = self._clock() + RETRY_S  # talked over, or no answer from the AI
+
+    def _may_start(self) -> bool:
+        """Whether Reachy may bring something up by itself: allowed now, and not in the middle of a conversation."""
+        return may_speak_first() and self._clock() - self.last_talk >= CONVERSATION_S
+
+    async def _step_remark(self) -> None:
+        """Give the person in view their messages, their briefing or a question, one at a time."""
+        if self._remark is None or self._retry_at.get("remark", -math.inf) > self._clock():
+            return
+        if not self._can_speak(self._gap()):
+            return
+        found = await self._remark(self._may_start)
+        if found is None or not self._can_speak(self._gap()):  # (gathering a briefing takes a moment)
+            return
+        text, heard = found
+        if await self._speak(text):
+            await asyncio.to_thread(heard)
+        else:
+            self._retry_at["remark"] = self._clock() + RETRY_S
 
     async def run(self) -> None:
         """Keep looking until cancelled."""

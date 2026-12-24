@@ -26,7 +26,7 @@ import uuid
 import hashlib
 import logging
 import threading
-from typing import Any
+from typing import Any, TypeVar
 from pathlib import Path
 from collections import deque
 from dataclasses import field, dataclass
@@ -37,6 +37,7 @@ from numpy.typing import NDArray
 
 
 logger = logging.getLogger(__name__)
+T = TypeVar("T")
 
 FOLDER = "faces"
 PEOPLE_FILE = "people.json"
@@ -63,6 +64,7 @@ STUDIO_HELPS_FOR_S = 2.5 * CHECK_INTERVAL_S  # no word from Studio for this long
 REGREET_AFTER_S = 30 * 60
 STRANGER_REGREET_S = 5 * 60
 GONE_AFTER_S = 10.0
+MAX_OTHERS = 3  # how many people besides the closest one are looked at in a photo
 
 # ArcFace's 5-point template in the 112x112 aligned face: right eye, left eye, nose, mouth corners.
 _TEMPLATE = np.array(
@@ -262,6 +264,12 @@ class Person:
     first_seen: float = 0.0
     last_seen: float = 0.0
     times_seen: int = 0
+    # The everyday helper's part (household.py): part of the household, messages waiting for them, what to ask later.
+    household: bool = False
+    messages: list[dict[str, Any]] = field(default_factory=list)
+    topics: list[dict[str, Any]] = field(default_factory=list)
+    briefed_on: str = ""
+    asked_on: str = ""
 
     def public(self) -> dict[str, Any]:
         """Return what Studio shows: everything but the faceprints themselves."""
@@ -273,6 +281,9 @@ class Person:
             "last_seen": self.last_seen,
             "times_seen": self.times_seen,
             "faceprints": len(self.faceprints),
+            "household": self.household,
+            "messages": [{k: m[k] for k in ("id", "text", "from", "created", "not_before")} for m in self.messages],
+            "topics": [{k: t[k] for k in ("id", "text", "ask_on")} for t in self.topics],
         }
 
 
@@ -306,6 +317,29 @@ class PeopleStore:
                     first_seen=float(raw.get("first_seen") or 0),
                     last_seen=float(raw.get("last_seen") or 0),
                     times_seen=int(raw.get("times_seen") or 0),
+                    household=raw.get("household") is True,
+                    messages=[
+                        {
+                            "id": str(m["id"]),
+                            "text": str(m["text"]),
+                            "from": str(m.get("from") or ""),
+                            "created": float(m.get("created") or 0),
+                            "not_before": float(m.get("not_before") or 0),
+                            "announced": m.get("announced") is True,
+                        }
+                        for m in raw.get("messages") or []
+                    ],
+                    topics=[
+                        {
+                            "id": str(t["id"]),
+                            "text": str(t["text"]),
+                            "ask_on": str(t["ask_on"]),
+                            "created": float(t.get("created") or 0),
+                        }
+                        for t in raw.get("topics") or []
+                    ],
+                    briefed_on=str(raw.get("briefed_on") or ""),
+                    asked_on=str(raw.get("asked_on") or ""),
                 )
             except (KeyError, TypeError, ValueError):
                 continue
@@ -427,6 +461,16 @@ class PeopleStore:
             self._save()
             return person
 
+    def edit(self, person_id: str, change: Callable[[Person], T]) -> T | None:
+        """Let *change* alter one person's entry, and save it; None if they were forgotten meanwhile."""
+        with self._lock:
+            person = self._people.get(person_id)
+            if person is None:
+                return None
+            result = change(person)
+            self._save()
+            return result
+
     def forget(self, person_id: str) -> bool:
         """Delete someone completely."""
         with self._lock:
@@ -479,6 +523,13 @@ STRANGER_PROMPT = (
 )
 
 
+def _unit(fp: NDArray[np.float32]) -> NDArray[np.float32]:
+    """Return *fp* with length 1."""
+    fp = np.asarray(fp, dtype=np.float32)
+    unit: NDArray[np.float32] = (fp / (np.linalg.norm(fp) + 1e-9)).astype(np.float32)
+    return unit
+
+
 class FaceWatcher:
     """Checks the camera while the conversation runs and tells it who is there."""
 
@@ -511,7 +562,18 @@ class FaceWatcher:
         self._last_face_at = -math.inf
         self._greeted: dict[str, float] = {}
         self._studio_at = -math.inf
+        self._stranger_at = -math.inf  # when someone unknown was last in a photo, also behind someone known
         self.error: str | None = None
+
+    @property
+    def stranger_near(self) -> bool:
+        """Whether someone Reachy doesn't know is in view, also next to someone it does."""
+        return self._clock() - self._stranger_at < GONE_AFTER_S
+
+    def _look_at_others(self, faceprints: list[NDArray[np.float32] | None], now: float) -> None:
+        """Note whether anyone besides the closest person is unknown (None: too small to tell, so unknown)."""
+        if any(fp is None or self.store.match(fp)[0] is None for fp in faceprints):
+            self._stranger_at = now
 
     @property
     def studio_helping(self) -> bool:
@@ -553,20 +615,30 @@ class FaceWatcher:
         engine = self._engine or self._engine_factory()
         self._engine = engine
         now = self._clock()
-        faces = [f for f in engine.detect(frame) if min(f.box[2], f.box[3]) >= MIN_FACE_PX]
-        face = max(faces, key=lambda f: f.box[2] * f.box[3]) if faces else None  # the person closest to Reachy
+        found = sorted(engine.detect(frame), key=lambda f: -f.box[2] * f.box[3])
+        faces = [f for f in found if min(f.box[2], f.box[3]) >= MIN_FACE_PX]
+        face = faces[0] if faces else None  # the person closest to Reachy
+        others = [f for f in found if f is not face]
+        self._look_at_others(
+            [engine.faceprint(frame, f) if f in faces else None for f in others[:MAX_OTHERS]]
+            + [None] * (len(others) > MAX_OTHERS),
+            now,
+        )
         self._judge(None if face is None else engine.faceprint(frame, face), now)
 
     def seen_by_studio(self, found: list[tuple[tuple[float, float, float, float], NDArray[np.float32]]]) -> None:
         """Take what Studio found in a photo: (box, faceprint) for each face."""
         self._studio_at = self._clock()
+        found = sorted(found, key=lambda item: -item[0][2] * item[0][3])
         big = [(box, fp) for box, fp in found if min(box[2], box[3]) >= MIN_FACE_PX]
+        self._look_at_others(
+            [_unit(fp) if min(box[2], box[3]) >= MIN_FACE_PX else None for box, fp in found[1 if big else 0 :]],
+            self._studio_at,
+        )
         if not big:
             self._judge(None, self._studio_at)
             return
-        _box, fp = max(big, key=lambda item: item[0][2] * item[0][3])
-        fp = np.asarray(fp, dtype=np.float32)
-        self._judge((fp / (np.linalg.norm(fp) + 1e-9)).astype(np.float32), self._studio_at)
+        self._judge(_unit(big[0][1]), self._studio_at)
 
     def _judge(self, fp: NDArray[np.float32] | None, now: float) -> None:
         if fp is None:
@@ -588,6 +660,8 @@ class FaceWatcher:
             if self._votes.count(person.id) >= VOTES_NEEDED or (self.current and self.current.id == person.id):
                 self._on_known(person, fp, score, now)
             return
+        if self.current is None:  # (one odd photo of someone recognised a moment ago doesn't make them a stranger)
+            self._stranger_at = now
         if person is not None and score >= UNSURE_BELOW and self._unsure < UNSURE_FOR:
             self._unsure += 1
             return  # perhaps someone known, in poor light or at an angle: neither greeted nor "new" yet
@@ -619,6 +693,7 @@ class FaceWatcher:
                 self._stranger_frames = 0
             self.current = None
             self._recent.append(fp)
+            self._stranger_at = now
             self._stranger_frames += 1
             ready = self._stranger_frames >= STRANGER_FRAMES and now - self._stranger_greeted_at > STRANGER_REGREET_S
             if ready:
@@ -670,6 +745,7 @@ class FaceWatcher:
         with self._lock:
             self.current = person
             self._stranger_frames = 0
+            self._stranger_at = -math.inf
         self._greeted[person.id] = self._clock()
         logger.info("Face recognition: remembered %s", person.name)
         new: dict[str, Any] = {"ok": True, "remembered": person.name, "details": person.details}

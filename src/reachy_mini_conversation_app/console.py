@@ -11,6 +11,7 @@ import itertools
 import threading
 from typing import TYPE_CHECKING, Any, List, TypeVar, Optional, cast
 from pathlib import Path
+from datetime import datetime, timedelta
 from collections import deque
 from dataclasses import fields as dataclass_fields
 from collections.abc import Mapping, Callable, Coroutine
@@ -21,6 +22,7 @@ from reachy_mini import ReachyMini
 from reachy_mini.io.jsonrpc import JsonRpcError
 from reachy_mini.apps.jsonrpc_server import JsonRpcServer
 from reachy_mini.media.media_manager import MediaBackend
+from reachy_mini_conversation_app import feeds, household
 from reachy_mini_conversation_app.config import (
     HF_BACKEND,
     LOCKED_PROFILE,
@@ -43,6 +45,7 @@ from reachy_mini_conversation_app.config import (
     refresh_runtime_config_from_env,
 )
 from reachy_mini_conversation_app.prompts import get_session_voice, get_session_language, get_session_instructions
+from reachy_mini_conversation_app.assistant import timezone
 from reachy_mini_conversation_app.streaming import AdditionalOutputs, audio_to_float32
 from reachy_mini_conversation_app.local_first import protect_settings_app
 from reachy_mini_conversation_app.rfid_routes import RfidController, register_rfid_methods
@@ -927,7 +930,17 @@ class LocalStream:
             details = params.get("details")
             if details is not None and not (isinstance(details, list) and all(isinstance(d, str) for d in details)):
                 raise JsonRpcError("details must be a list of strings", reason="invalid_params", code=-32602)
-            person = _people().update(
+            household_member, delete = params.get("household"), params.get("delete")
+            if household_member is not None and not isinstance(household_member, bool):
+                raise JsonRpcError("household must be a boolean", reason="invalid_params", code=-32602)
+            if delete is not None and not (isinstance(delete, list) and all(isinstance(d, str) for d in delete)):
+                raise JsonRpcError("delete must be a list of ids", reason="invalid_params", code=-32602)
+            store = _people()
+            if household_member is not None:
+                store.edit(person_id, lambda p: setattr(p, "household", household_member))
+            if delete:  # messages waiting for them, or things to ask later
+                household.drop(store, person_id, delete)
+            person = store.update(
                 person_id,
                 name=name if isinstance(name, str) else None,
                 details=details,
@@ -996,6 +1009,19 @@ class LocalStream:
                 listening.resume()
             return dict(listening.status())
 
+        async def _rpc_calendar_check(_params: dict[str, object]) -> dict[str, object]:
+            # Whether the links work: how many events the next 30 days hold, never what they are.
+            now = datetime.now(timezone())
+            links = feeds.calendar_links(self._instance_path)
+            events, problems = await asyncio.to_thread(feeds.calendar_events, links, now, now + timedelta(days=30))
+            return {"calendars": len(links), "events": len(events), "problems": problems}
+
+        async def _rpc_news_check(_params: dict[str, object]) -> dict[str, object]:
+            stories, problems = await asyncio.to_thread(feeds.news, feeds.news_feeds())
+            return {"feeds": len(feeds.news_feeds()), "stories": len(stories), "problems": problems}
+
+        rpc.register("calendar.check", _rpc_calendar_check)
+        rpc.register("news.check", _rpc_news_check)
         rpc.register("listening", _rpc_listening)
         rpc.register("faces.photo", _rpc_faces_photo)
         rpc.register("faces.seen", _rpc_faces_seen)

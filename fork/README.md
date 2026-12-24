@@ -81,6 +81,26 @@ Optional: `REACHY_MINI_WEATHER_PLACE` (what to call home), `REACHY_MINI_WEATHER_
   `REACHY_MINI_SPEAK_FIRST=false`, or it is within `REACHY_MINI_QUIET_HOURS` (`22:00-07:00`; none by
   default). What someone asked for, a timer or a reminder, is always said.
 
+## The household: messages, briefing, calendar, follow-ups, news
+
+`household.py`, `feeds.py`, `ics.py` and five tools, each offered only once it is set up:
+
+- **`messages`** (with face recognition): "When you see Sam, tell him the parcel came." Reachy gives it
+  the next time it sees Sam. With someone it doesn't know in view it only says there is a message.
+- **`briefing`** (`REACHY_MINI_BRIEFING=true`): weather, calendar and reminders in short, by itself the
+  first time it sees someone of the household between 5 and 12 o'clock, or when asked.
+- **`read_calendar`**: read-only, from the calendar links in `calendar.json` (iCalendar; secrets, written
+  by Studio, readable by the app only, never logged). Events are read live and never kept.
+- **`follow_up`** (`REACHY_MINI_FOLLOW_UPS=true`): "How did the interview go?", at most one a day per person.
+- **`news`** (`REACHY_MINI_NEWS_FEEDS`): headlines from the RSS or Atom feeds you choose.
+
+Some people are marked as **household** in Studio. `REACHY_MINI_HOUSEHOLD_ONLY` (`calendar`, `lists`,
+`timers`; default `calendar`) lists what only they may use. It is a convenience, not security: a face can be
+mistaken, and with face recognition off Reachy can't tell people apart, so everyone may ask.
+
+Messages and follow-ups are kept on the person's entry in `people.json` and deleted once said, after 30
+days, or with the person.
+
 ## Answer when it hears its name
 
 Off by default (`name_mode.py`). When on, the robot hears and transcribes everything but only
