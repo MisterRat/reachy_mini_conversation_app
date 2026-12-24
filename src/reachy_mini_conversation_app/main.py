@@ -157,6 +157,18 @@ def run(
     # After the .env: what the user changed through the UI wins over it.
     load_settings_into_runtime(instance_path)
 
+    # The built-in voice server (voice_bridge.py), when the user chose it: the app talks to it here.
+    from reachy_mini_conversation_app.voice_bridge import apply_bridge
+
+    try:
+        bridge_url = apply_bridge(instance_path)
+    except Exception as e:
+        logger.error("Built-in voice server did not start: %s", e)
+        bridge_url = None
+    if bridge_url:
+        config.HF_REALTIME_CONNECTION_MODE = HF_LOCAL_CONNECTION_MODE
+        config.HF_REALTIME_WS_URL = bridge_url
+
     logger.info(
         "Configured Hugging Face realtime backend, connection mode: %s",
         get_hf_connection_selection().mode,
@@ -201,6 +213,13 @@ def run(
         instance_path=instance_path,
         # --no-camera is a hard off; otherwise the persisted vision.* switch decides.
         camera_enabled=not args.no_camera and config.CAMERA_ENABLED,
+    )
+
+    from reachy_mini_conversation_app.assistant import Listening
+    from reachy_mini_conversation_app.listening_pose import pose_mover
+
+    deps.listening = Listening(
+        instance_path, pose_mover(movement_manager), lambda: robot.get_present_antenna_joint_positions()
     )
 
     def build_handler() -> ConversationHandler:
@@ -339,6 +358,7 @@ def run(
 
     # Each async service → its own thread/loop
     movement_manager.start()
+    deps.listening.begin()  # still not listening, if a pause was on when the app stopped
     # Audio-reactive head motion is driven by the daemon's wobbler, which
     # taps the media pipeline at push_audio_sample. The console stream pushes
     # assistant audio through that pipeline directly.
