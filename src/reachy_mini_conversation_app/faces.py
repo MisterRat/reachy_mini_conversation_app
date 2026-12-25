@@ -439,7 +439,7 @@ class PeopleStore:
             person = self._people.get(person_id)
             if person is None:
                 return None
-            before = (person.name, list(person.details), [list(fp) for fp in person.faceprints], person.last_seen)
+            before = (person.name, list(person.details), [list(fp) for fp in person.faceprints])
             if name and name.strip():
                 person.name = name.strip()
             if details is not None:
@@ -460,7 +460,7 @@ class PeopleStore:
             if seen:
                 person.last_seen = time.time()
                 person.times_seen += 1
-            if before != (person.name, person.details, person.faceprints, person.last_seen):
+            if seen or before != (person.name, person.details, person.faceprints):
                 self._save()  # called for every photo of someone known: mostly nothing is new
             return person
 
