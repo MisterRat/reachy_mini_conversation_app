@@ -443,3 +443,76 @@ async def test_talk_that_is_not_for_the_robot_is_taken_out_of_the_conversation(
     await handler._run_realtime_session()
 
     assert left_out == ["i1", "i3"]
+
+
+def _greets(gate: NameGate) -> None:
+    gate.speaks_first()
+    gate.reply_started()
+    gate.reply_finished()
+
+
+def test_a_greeting_with_a_podcast_on_is_no_invitation_to_the_podcast() -> None:
+    """With other talk going on, what it says by itself opens no window; saying the name does."""
+    clock = Clock()
+    gate = NameGate(ON, clock, speaking_until=lambda: 0.0)
+    for clock.now in (10.0, 40.0):
+        assert not gate.should_answer("and that is how they built the bridge")
+    clock.now = 45.0
+    gate.speaks_first()
+    gate.reply_started()
+    assert not gate.may_interrupt() and gate.may_just_talk() is False  # the podcast can't cut it off either
+    gate.reply_finished()
+    clock.now = 46.0
+    assert not gate.should_answer("welcome back to the show")
+    assert gate.should_answer("Reachy, good morning")
+    gate.reply_started()
+    gate.reply_finished()
+    clock.now = 50.0
+    assert gate.should_answer("and how are you?")  # an ordinary conversation again
+
+
+def test_a_greeting_in_a_quiet_room_can_just_be_answered() -> None:
+    """No other talk, one stray sentence, or talk of a while ago: the greeting opens the window as before."""
+    for ignored in ((), (10.0,), (10.0, 20.0)):
+        clock = Clock()
+        gate = NameGate(ON, clock)
+        for clock.now in ignored:
+            gate.should_answer("hello")
+        clock.now = 101.0 if len(ignored) == 2 else 15.0
+        _greets(gate)
+        assert gate.should_answer("good morning")
+
+
+def test_a_greeting_during_a_conversation_changes_nothing() -> None:
+    """Someone comes into view while it is talking with someone: they can go on without the name."""
+    clock = Clock()
+    gate = NameGate(ON, clock)
+    gate.should_answer("one")
+    gate.should_answer("two")
+    assert gate.should_answer("Reachy, hello")
+    gate.reply_started()
+    gate.reply_finished()
+    _greets(gate)
+    assert gate.should_answer("and tomorrow?")
+
+
+@pytest.mark.asyncio
+async def test_only_what_it_says_by_itself_counts_as_speaking_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A greeting or reminder does; something put on its head, or text typed in Studio, doesn't."""
+    handler = _name_mode_session(monkeypatch)
+    handler.connection = SimpleNamespace(conversation=SimpleNamespace(item=SimpleNamespace(create=AsyncMock())))
+    gate = handler._name_gate
+    for text in ("one", "two"):
+        gate.should_answer(text)
+    await handler._inject_system_event("someone is here", speak=False, by_itself=True)
+    assert not gate._needs_name  # it says nothing
+    await handler._inject_system_event("someone is here", by_itself=True)
+    assert gate._needs_name
+    await handler._inject_system_event("a tag was put on your head")
+    assert not gate._needs_name
+    for text in ("one", "two"):
+        gate.should_answer(text)
+    gate.speaks_first()
+    assert gate._needs_name
+    await handler.say("tell a joke")
+    assert not gate._needs_name

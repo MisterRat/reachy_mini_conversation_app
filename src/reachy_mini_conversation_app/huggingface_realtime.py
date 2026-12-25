@@ -827,7 +827,9 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
 
         def notify(text: str) -> None:
             # From the watcher's thread: queue the event on the conversation's loop.
-            asyncio.run_coroutine_threadsafe(self._inject_system_event(text, speak=may_speak_first()), loop)
+            asyncio.run_coroutine_threadsafe(
+                self._inject_system_event(text, speak=may_speak_first(), by_itself=True), loop
+            )
 
         def get_frame() -> Any:
             listening = self.deps.listening
@@ -901,7 +903,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
             return False
         started = time.monotonic()
         self._reply_audio_ends_at = 0.0
-        await self._inject_system_event(text)
+        await self._inject_system_event(text, by_itself=True)
         return await self._heard_to_the_end(started)
 
     async def _read_aloud(self, text: str) -> bool:
@@ -927,9 +929,12 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
         return False
 
     async def _inject_system_event(
-        self, text: str, response: dict[str, Any] | None = None, speak: bool = True
+        self, text: str, response: dict[str, Any] | None = None, speak: bool = True, by_itself: bool = False
     ) -> None:
-        """Tell the model about an NFC event and ask it to respond."""
+        """Tell the model about something that happened and ask it to respond.
+
+        ``by_itself``: nobody did anything to Reachy; it speaks first (a greeting, a reminder).
+        """
         if not self.connection:
             logger.debug("NFC event skipped, no active connection: %s", text)
             return
@@ -941,6 +946,10 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
             },
         )
         if speak:  # else the AI knows, and brings it up when it is talked to
+            if by_itself:
+                self._name_gate.speaks_first()
+            else:
+                self._name_gate.spoken_to()
             await self._safe_response_create(response=response or {})
 
     async def inject_blank_nfc_tag(self) -> None:
@@ -1210,6 +1219,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
             },
         )
         self._mark_activity("say")
+        self._name_gate.spoken_to()
         await self._safe_response_create()
 
     async def _send_startup_greeting_prompt(self) -> None:

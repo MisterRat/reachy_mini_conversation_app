@@ -145,6 +145,11 @@ def name_heard(transcript: str, name: str) -> bool:
     return False
 
 
+# Talk not meant for the robot, this often in this long: a podcast, the TV or other people, not one stray word.
+AROUND_S = 90.0
+AROUND_SENTENCES = 2
+
+
 class NameGate:
     """Decides which sentences the robot answers, and when someone may cut it off."""
 
@@ -175,6 +180,8 @@ class NameGate:
         self._replied = False
         self._follow_up_until = 0.0
         self._begun_in_time: deque[str] = deque(maxlen=10)  # sentences begun inside the window
+        self._ignored_at: deque[float] = deque(maxlen=AROUND_SENTENCES)
+        self._needs_name = False  # it spoke first with talk going on around it: that is no answer to it
 
     @property
     def enabled(self) -> bool:
@@ -186,6 +193,8 @@ class NameGate:
 
     def engaged(self) -> bool:
         """Return True while the robot is replying or inside the follow-up window after a reply."""
+        if self._needs_name:
+            return False
         if self._replying:
             return True
         now = self._clock()
@@ -194,6 +203,25 @@ class NameGate:
         if self._replied and self._speaking_until is not None:
             return now < self._speaking_until() + self._window()
         return False
+
+    def speaks_first(self) -> None:
+        """Note that the robot is about to say something nobody asked for (a greeting, a reminder).
+
+        In a quiet room that opens the follow-up window like any reply. With a podcast on or people
+        talking, the next sentence is most likely theirs, and answering it would never stop: then the
+        window stays shut, and whoever wants to answer says the name.
+        """
+        if not self.enabled or self.engaged():
+            return
+        around = len(self._ignored_at) == AROUND_SENTENCES and self._clock() - self._ignored_at[0] <= AROUND_S
+        if around:
+            logger.info("Speaking first with other talk going on: no follow-up without the name")
+        self._needs_name = around
+
+    def spoken_to(self) -> None:
+        """Note that someone turned to the robot: from here on, what it says opens the window again."""
+        self._needs_name = False
+        self._ignored_at.clear()
 
     def may_just_talk(self) -> bool | None:
         """Whether a sentence begun now is answered without the name; None with the mode off."""
@@ -227,10 +255,12 @@ class NameGate:
         if not self.enabled:
             return True
         if heard_any(transcript, self.settings.name, self.names()[1:]):
+            self.spoken_to()
             return True
         if self.in_time(item_id):
             return True
         logger.info("Not answering: no %r in it, and no conversation going", self.settings.name)  # not what was said
+        self._ignored_at.append(self._clock())
         self.ignored.append(
             {"text": transcript, "at": time.time(), "suggestion": suggestion(transcript, self.settings.name)}
         )
