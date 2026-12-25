@@ -6,6 +6,7 @@ bookmarks.json the place in each book, until the book is deleted
 calendar.json the links of the household's calendars (secrets, readable by the app only); never the events
 gesture_heads.npz the gesture model (downloaded, no personal data)
 gesture_labels.json the gesture model's labels (no personal data)
+global_prompt.txt the user's own instructions for every personality, written by Studio
 greeting.txt a personality's greeting, in Pollen's old layout
 heard.jsonl what Reachy heard, to check its microphone: off by default, last 10, 24 hours
 installed_tool_spaces.json the add-on tool servers the user added
