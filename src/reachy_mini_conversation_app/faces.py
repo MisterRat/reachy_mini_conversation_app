@@ -64,6 +64,7 @@ STUDIO_HELPS_FOR_S = 2.5 * CHECK_INTERVAL_S  # no word from Studio for this long
 REGREET_AFTER_S = 30 * 60
 STRANGER_REGREET_S = 5 * 60
 GONE_AFTER_S = 10.0
+LEARN_EVERY_S = 30.0  # at most this often a new faceprint of the same person
 MAX_OTHERS = 3  # how many people besides the closest one are looked at in a photo
 
 # ArcFace's 5-point template in the 112x112 aligned face: right eye, left eye, nose, mouth corners.
@@ -438,6 +439,7 @@ class PeopleStore:
             person = self._people.get(person_id)
             if person is None:
                 return None
+            before = (person.name, list(person.details), [list(fp) for fp in person.faceprints])
             if name and name.strip():
                 person.name = name.strip()
             if details is not None:
@@ -458,7 +460,8 @@ class PeopleStore:
             if seen:
                 person.last_seen = time.time()
                 person.times_seen += 1
-            self._save()
+            if seen or before != (person.name, person.details, person.faceprints):
+                self._save()  # called for every photo of someone known: mostly nothing is new
             return person
 
     def edit(self, person_id: str, change: Callable[[Person], T]) -> T | None:
@@ -561,6 +564,7 @@ class FaceWatcher:
         self._stranger_greeted_at = -math.inf
         self._last_face_at = -math.inf
         self._greeted: dict[str, float] = {}
+        self._learned: dict[str, float] = {}  # when someone's faceprint was last added while watching
         self._studio_at = -math.inf
         self._stranger_at = -math.inf  # when someone unknown was last in a photo, also behind someone known
         self.error: str | None = None
@@ -676,7 +680,11 @@ class FaceWatcher:
             self._recent.append(fp)
             self._stranger_frames = 0
         # A middling match is a new angle or new light: worth keeping, so the next one is surer.
-        extra = [fp] if score < 0.6 else None  # when full, the most repetitive print makes room
+        # When full, the most repetitive print makes room. Not at every photo: they'd all be the same view.
+        extra = None
+        if score < 0.6 and now - self._learned.get(person.id, -math.inf) >= LEARN_EVERY_S:
+            self._learned[person.id] = now
+            extra = [fp]
         last = self._greeted.get(person.id, -math.inf)
         greet = now - last > REGREET_AFTER_S
         updated = self.store.update(person.id, faceprints=extra, seen=greet) or person

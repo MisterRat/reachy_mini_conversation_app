@@ -3,6 +3,7 @@
 import json
 import time
 import asyncio
+import threading
 from typing import Any
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -190,3 +191,21 @@ def test_what_rings_goes_before_the_book() -> None:
     assert read == []
     asyncio.run(announcer.step())
     assert len(read) == 1
+
+
+def test_one_watcher_however_often_it_starts(room: Room) -> None:
+    """Starting again while it reads doesn't leave a second one watching the antennas."""
+    reader = Reader(room.folder, lambda: ((0, 0), (0, 0)))
+
+    def watching() -> int:
+        return sum(t.name == "book-touch" for t in threading.enumerate())
+
+    for _ in range(4):
+        reader.start(ISLAND)
+    assert watching() == 1
+    reader.stop()
+    reader.start(SEA)
+    assert watching() == 1
+    reader.stop()
+    time.sleep(0.4)
+    assert watching() == 0

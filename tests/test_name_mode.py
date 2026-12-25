@@ -151,8 +151,11 @@ def _name_mode_session(monkeypatch: pytest.MonkeyPatch, *events: _FakeEvent) -> 
 
 
 @pytest.mark.asyncio
-async def test_talk_not_for_the_robot_gets_no_answer(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A sentence without the name isn't answered, shown or allowed to cut the robot off."""
+async def test_talk_not_for_the_robot_gets_no_answer(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A sentence without the name isn't answered, shown, logged or allowed to cut the robot off."""
+    caplog.set_level("INFO")
     handler = _name_mode_session(
         monkeypatch,
         _FakeEvent("input_audio_buffer.speech_started"),
@@ -164,6 +167,7 @@ async def test_talk_not_for_the_robot_gets_no_answer(monkeypatch: pytest.MonkeyP
     handler._safe_response_create.assert_not_called()
     handler._clear_queue.assert_not_called()
     assert not _messages(_drain(handler))
+    assert "Not answering" in caplog.text and "salt" not in caplog.text
 
 
 @pytest.mark.asyncio
