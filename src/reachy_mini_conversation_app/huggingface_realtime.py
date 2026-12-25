@@ -94,6 +94,7 @@ logger = logging.getLogger(__name__)
 _RESPONSE_DONE_TIMEOUT: Final[float] = 30.0
 _RESPONSE_REJECTION_RETRY_DELAY: Final[float] = 0.5
 # A microphone frame that cannot be sent for this long means a dead link.
+NAME_WITH_VOICE_S = 1.0  # a name counts with a voice this close to it
 NAME_HEARD_HOLD_S = 3.0  # antennas after hearing the name, when no sentence follows
 AUDIO_SEND_TIMEOUT_S: Final[float] = 5.0
 # The gesture model loads this long after the first reply has finished playing, checked at this interval.
@@ -248,6 +249,8 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
         # Hears the name in the sound itself, so the antennas can react while you are still talking.
         self._name_listener: name_listener.NameListener | None = None
         self._name_heard_check: asyncio.TimerHandle | None = None
+        self._voice_until = -math.inf  # when a voice was last heard; infinite while someone talks
+        self._name_sound_at = -math.inf  # the listener took a sound for the name, with no voice yet
         self._someone_talking = False
         self._turn_first_audio_at: float | None = None
         self._startup_greeting_sent = False
@@ -419,7 +422,24 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
         self._name_listener.feed(sound, rate)
 
     def _on_name_heard(self) -> None:
-        """Show at once that Reachy heard its name. Whether it answers is still decided from the text."""
+        """Show at once that Reachy heard its name. Whether it answers is still decided from the text.
+
+        The listener takes a fan or a heater for a name now and then, so it only counts together with a voice.
+        """
+        now = time.monotonic()
+        if now > self._voice_until + NAME_WITH_VOICE_S:
+            self._name_sound_at = now  # the voice detector may need a moment more
+            return
+        self._show_name_heard()
+
+    def _voice_started(self) -> None:
+        self._voice_until = math.inf
+        if time.monotonic() - self._name_sound_at <= NAME_WITH_VOICE_S:
+            self._show_name_heard()
+
+    def _show_name_heard(self) -> None:
+        self._name_sound_at = -math.inf
+        logger.info("Heard its name")
         self._set_busy(True)
         self._check_name_heard_later(NAME_HEARD_HOLD_S)
 
@@ -1554,6 +1574,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                         self._turn_first_audio_at = None
                         self._name_gate.speech_started(getattr(event, "item_id", None))
                         self._someone_talking = True
+                        self._voice_started()
                         if not self._name_gate.enabled:
                             await self._interrupt_playback()
                         elif self._name_gate.may_interrupt():
@@ -1567,6 +1588,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
 
                     if event.type == "input_audio_buffer.speech_stopped":
                         self._mark_activity("user_speech_stopped")
+                        self._voice_until = time.monotonic()
                         self._set_listening(server=False)
                         if not self._name_gate.enabled or self._name_gate.in_time(getattr(event, "item_id", None)):
                             self._set_busy(True)  # working out what was said
