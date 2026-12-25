@@ -19,6 +19,9 @@ from reachy_mini_conversation_app.profile_voices import read_profile_voice
 
 logger = logging.getLogger(__name__)
 
+# What holds for every personality ("always use short sentences"), written by Studio.
+GLOBAL_PROMPT_FILE = "global_prompt.txt"
+
 DEFAULT_GREETING_PROMPT = (
     "Start the conversation now with a brief, spontaneous greeting in character. "
     "Keep it to one sentence, invite the user in naturally, and vary the wording each time."
@@ -35,8 +38,22 @@ def get_session_language() -> str:
     return config.PROFILE_LANGUAGES.get(profile_name, config.REALTIME_TRANSCRIPTION_LANGUAGE)
 
 
+def read_global_prompt(instance_path: str | Path | None = None) -> str:
+    """Return the instructions that go before every personality's own ("" = none)."""
+    folder = instance_path or config.INSTANCE_PATH
+    if not folder:
+        return ""
+    try:
+        return (Path(folder) / GLOBAL_PROMPT_FILE).read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return ""
+    except (OSError, UnicodeError) as exc:
+        logger.warning("Couldn't read %s: %s", GLOBAL_PROMPT_FILE, exc)
+        return ""
+
+
 def get_session_instructions(instance_path: str | Path | None = None) -> str:
-    """Return instructions for the active profile with memory context and its language."""
+    """Return the global instructions, then the active profile's, then its language."""
     selected_profile = config.REACHY_MINI_CUSTOM_PROFILE
     profile_name = selected_profile or DEFAULT_PROFILE_NAME
     answers_to: tuple[str, ...] = ()
@@ -56,6 +73,9 @@ def get_session_instructions(instance_path: str | Path | None = None) -> str:
             raise RuntimeError("Default profile has no usable instructions") from exc
     if not instructions:
         raise RuntimeError("Default profile has no usable instructions")
+
+    if global_prompt := read_global_prompt(instance_path):
+        instructions = f"{global_prompt}\n\n{instructions}"
 
     # The backend forces speech recognition and synthesis to this language, but not the model's replies.
     language = get_session_language()
