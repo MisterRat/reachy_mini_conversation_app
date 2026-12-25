@@ -207,8 +207,16 @@ def parse_news(text: str) -> tuple[str, list[dict[str, Any]]]:
     return name, stories
 
 
-def news(feeds: list[str], topic: str = "", limit: int = 8) -> tuple[list[dict[str, str]], list[str]]:
-    """Return the latest stories, taking turns between the feeds, and what couldn't be read."""
+def _mentions(text: str, places: list[str]) -> bool:
+    return any(re.search(rf"\b{re.escape(p)}\b", text, re.IGNORECASE) for p in places)
+
+
+def news(feeds: list[str], topic: str = "", limit: int = 8, home: str = "") -> tuple[list[dict[str, str]], list[str]]:
+    """Return the latest stories, taking turns between the feeds, and what couldn't be read.
+
+    With *home* ("Springfield, Illinois, United States"), stories that name a part of it come first.
+    """
+    places = [p.strip() for p in home.split(",") if len(p.strip()) > 2]
 
     def one(url: str) -> tuple[list[dict[str, str]], str | None]:
         try:
@@ -217,6 +225,7 @@ def news(feeds: list[str], topic: str = "", limit: int = 8) -> tuple[list[dict[s
             return [], f"{urlsplit(url).hostname or 'a feed'}: {exc}"
         oldest = datetime.min.replace(tzinfo=UTC)
         stories.sort(key=lambda s: s["at"] or oldest, reverse=True)
+        stories.sort(key=lambda s: not _mentions(f"{s['title']} {s['summary']}", places))  # keeps newest first
         words = topic.casefold().split()
         said = []
         for s in stories:

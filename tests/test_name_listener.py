@@ -51,13 +51,13 @@ def _listen(names: list[str], *pieces: Any, size: int = 512, rate: int = 16000) 
 
 def test_any_name_gets_its_sounds() -> None:
     """Names in the list and made-up ones, with accents, several words or a hyphen."""
-    said = {n: nl.spoken(nl.sounds_of(n)) for n in ("Rosie", "Reachy", "Zoey", "Yoda", "Bubba")}
+    said = {n: nl.spoken(nl.sounds_of(n)) for n in ("Rosie", "Reachy", "Zoey", "Yoda", "Zorbo")}
     assert said == {
         "Rosie": "R OW Z IY",
         "Reachy": "R IY CH IY",
         "Zoey": "Z OW IY",
         "Yoda": "Y OW D AH",
-        "Bubba": "B AH B AH",
+        "Zorbo": "Z AO R B OW",
     }
     assert nl.sounds_of("Chef Marco") == nl.sounds_of("chef") + nl.sounds_of("MARCO")
     assert nl.sounds_of("Zoë") == nl.sounds_of("Zoe")

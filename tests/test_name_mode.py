@@ -325,3 +325,72 @@ async def test_the_session_remembers_when_a_sentence_began(monkeypatch: pytest.M
     await handler._run_realtime_session()
 
     handler._safe_response_create.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "End follow-up.",
+        "End followup",
+        "That's all.",
+        "That\u2019s all, thanks.",
+        "No, that's all for now, thank you.",
+        "We're done, Reachy.",
+        "Okay, never mind.",
+        "Nevermind",
+    ],
+)
+def test_a_conversation_can_be_ended(said: str) -> None:
+    """These say it's over, and after them the name is needed again."""
+    gate = NameGate(ON)
+    gate.reply_started()
+    gate.reply_finished()
+    assert gate.ends_conversation(said)
+    gate.end_conversation()
+    assert not gate.engaged()
+    assert not gate.should_answer("and tomorrow?")
+    assert gate.should_answer("Reachy, and tomorrow?")
+
+
+def test_only_the_whole_sentence_ends_it() -> None:
+    """The same words inside a sentence, or with no conversation going, are ordinary talk."""
+    gate = NameGate(ON)
+    assert not gate.ends_conversation("That's all.")  # nobody was talking with it
+    assert gate.ends_conversation("Reachy, never mind.")
+    gate.reply_started()
+    gate.reply_finished()
+    for said in (
+        "That's all I need from the shop, add it.",
+        "Never mind the weather, what time is it?",
+        "Thank you.",
+        "No.",
+    ):
+        assert not gate.ends_conversation(said)
+    assert not NameGate(NameModeSettings(enabled=False)).ends_conversation("Never mind.")
+
+
+def test_we_are_done_belongs_to_a_game_while_one_is_on() -> None:
+    """During a game or recipe only "end follow-up" closes the window; the AI hears the rest."""
+    gate = NameGate(ON, thinking_time=lambda: 45.0)
+    gate.reply_started()
+    gate.reply_finished()
+    assert not gate.ends_conversation("We're done.")
+    assert gate.ends_conversation("End follow-up.")
+
+
+@pytest.mark.asyncio
+async def test_thats_all_gets_no_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nothing goes to the AI, and the next sentence isn't answered either."""
+    completed = "conversation.item.input_audio_transcription.completed"
+    handler = _name_mode_session(
+        monkeypatch,
+        _FakeEvent("response.created", response=SimpleNamespace(id="r1")),
+        _FakeEvent("response.done", response=SimpleNamespace(id="r1", metadata=None)),
+        _FakeEvent(completed, transcript="That's all, thanks."),
+        _FakeEvent(completed, transcript="did you see the match?"),
+    )
+
+    await handler._run_realtime_session()
+
+    handler._safe_response_create.assert_not_called()
+    assert not handler._name_gate.engaged()
