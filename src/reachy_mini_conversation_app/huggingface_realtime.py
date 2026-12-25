@@ -390,6 +390,11 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
         self.deps.movement_manager.cancel_gesture()
         self._gesture_ends_at = 0.0
 
+    async def _leave_out(self, item_id: str | None) -> None:
+        """Take talk that wasn't for Reachy out of the conversation, so the AI doesn't answer it later after all."""
+        if item_id and self.connection is not None and getattr(self, "_via_bridge", False):
+            await self.connection.conversation.item.delete(item_id=item_id)
+
     def _set_busy(self, busy: bool) -> None:
         """Both antennas sway while Reachy works on an answer; one while it only listens."""
         set_busy = getattr(self.deps.movement_manager, "set_busy", None)
@@ -1553,7 +1558,7 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                     if event.type == "input_audio_buffer.speech_stopped":
                         self._mark_activity("user_speech_stopped")
                         self._set_listening(server=False)
-                        if not self._name_gate.enabled or self._name_gate.engaged():
+                        if not self._name_gate.enabled or self._name_gate.in_time(getattr(event, "item_id", None)):
                             self._set_busy(True)  # working out what was said
                         logger.debug("User speech stopped - server will auto-commit with VAD")
 
@@ -1664,16 +1669,19 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                             if self._name_gate.enabled:
                                 self._set_busy(False)  # it may have seemed to hear its name
                             continue
-                        if self._name_gate.ends_conversation(transcript):
+                        said_id = getattr(event, "item_id", None)
+                        if self._name_gate.ends_conversation(transcript, said_id):
                             # "That's all": no answer, the antennas go still, and it needs its name again.
                             logger.info("Conversation ended: %s", transcript)
                             self._emit_transcript("user", transcript, True)
                             if self._active_response_id is not None:
                                 await self._interrupt_playback(cancel_response_id=self._active_response_id)
                             self._name_gate.end_conversation()
+                            await self._leave_out(said_id)
                             self._set_busy(False)
                             continue
-                        if not self._name_gate.should_answer(transcript, getattr(event, "item_id", None)):
+                        if not self._name_gate.should_answer(transcript, said_id):
+                            await self._leave_out(said_id)
                             self._set_busy(False)
                             continue
                         self._set_busy(True)

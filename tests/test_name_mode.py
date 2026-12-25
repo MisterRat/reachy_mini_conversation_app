@@ -398,3 +398,48 @@ async def test_thats_all_gets_no_answer(monkeypatch: pytest.MonkeyPatch) -> None
 
     handler._safe_response_create.assert_not_called()
     assert not handler._name_gate.engaged()
+
+
+def test_thats_all_begun_in_time_counts_however_long_it_takes_to_recognise() -> None:
+    """What counts is that they began inside the window, as for any other sentence."""
+    clock = Clock()
+    gate = NameGate(ON, clock)
+    gate.reply_started()
+    gate.reply_finished()
+    clock.now = 7.9
+    gate.speech_started("a")
+    clock.now = 12.0
+    gate.speech_started("b")
+    assert not gate.engaged()
+    assert gate.ends_conversation("That's all.", "a")
+    assert not gate.ends_conversation("That's all.", "b") and not gate.ends_conversation("That's all.")
+
+
+@pytest.mark.asyncio
+async def test_talk_that_is_not_for_the_robot_is_taken_out_of_the_conversation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Else the AI answers it later after all, at its next reply. What is for the robot stays."""
+    completed = "conversation.item.input_audio_transcription.completed"
+    handler = _name_mode_session(
+        monkeypatch,
+        _FakeEvent(completed, transcript="pass the salt please", item_id="i1"),
+        _FakeEvent(completed, transcript="Reachy, what time is it?", item_id="i2"),
+        _FakeEvent(completed, transcript="Reachy, that's all.", item_id="i3"),
+    )
+    handler._via_bridge = True
+    left_out = []
+
+    async def delete(item_id: str) -> None:
+        left_out.append(item_id)
+
+    leave_out = handler._leave_out
+
+    async def watched(item_id: Any) -> None:
+        handler.connection.conversation.item.delete = delete
+        await leave_out(item_id)
+
+    handler._leave_out = watched
+    await handler._run_realtime_session()
+
+    assert left_out == ["i1", "i3"]

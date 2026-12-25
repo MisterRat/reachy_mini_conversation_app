@@ -525,6 +525,8 @@ class Session:
             item = dict(event.get("item") or {})
             item.setdefault("id", _new_id("item"))
             self._add_item(item)
+        elif kind == "conversation.item.delete":
+            self.items = [i for i in self.items if i.get("id") != event.get("item_id")]
         elif kind == "response.create":
             if self._response_task is not None and not self._response_task.done():
                 await self.error(
@@ -536,7 +538,7 @@ class Session:
             self._start_response(event.get("response") or {})
         elif kind == "response.cancel":
             await self.cancel_response()
-        # Other events (item delete/truncate, output buffer clears) need nothing from the bridge.
+        # Other events (item truncate, output buffer clears) need nothing from the bridge.
 
     def _update_session(self, session: dict[str, Any]) -> None:
         if isinstance(session.get("instructions"), str):
@@ -648,6 +650,15 @@ class Session:
                         "delta": text,
                     }
                 )
+            if text:  # before the app hears of it: the app may take it out again (talk that isn't for Reachy)
+                self._add_item(
+                    {
+                        "id": item_id,
+                        "type": "message",
+                        "role": "user",
+                        "content": [{"type": "input_text", "text": text}],
+                    }
+                )
             await self.send(
                 {
                     "type": "conversation.item.input_audio_transcription.completed",
@@ -658,9 +669,6 @@ class Session:
             )
             if not text:
                 continue
-            self._add_item(
-                {"id": item_id, "type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}
-            )
             if self.create_response:
                 if self._response_task is not None and not self._response_task.done():
                     await self.cancel_response()

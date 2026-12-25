@@ -145,7 +145,8 @@ class BreathingMove(Move):  # type: ignore
                     2 * np.pi * self.antenna_frequency * breathing_time
                 )
                 gains = self._antenna_gains(breathing_time)
-                antennas = np.array([antenna_sway * gains[0], -antenna_sway * gains[1]], dtype=np.float64)
+                # Around the resting place, not around upright: an antenna that stands straight up trembles.
+                antennas = self.neutral_antennas + np.array([antenna_sway * gains[0], -antenna_sway * gains[1]])
             else:
                 antennas = self.neutral_antennas.astype(np.float64)
 

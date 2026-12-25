@@ -64,6 +64,17 @@ Send = Callable[[Message], Awaitable[None]]
 ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
 
 
+def keep_numpy_to_one_thread() -> None:
+    """Stop numpy from sharing its sums among all processors.
+
+    Its helper threads wait for work by spinning, not sleeping: for the small sums done here
+    all the time (hearing the name, gestures, faces) they kept the robot's four processors
+    fully busy and made the work itself slower. Must run before numpy is first imported.
+    """
+    for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):
+        os.environ.setdefault(name, "1")
+
+
 def offline_mode() -> bool:
     """Return True unless ``REACHY_MINI_OFFLINE`` is set to a falsy value."""
     return os.environ.get(OFFLINE_ENV, "").strip().lower() not in _FALSY

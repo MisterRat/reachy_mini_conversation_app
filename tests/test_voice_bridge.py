@@ -404,3 +404,25 @@ async def test_a_book_is_read_word_for_word() -> None:
     assert not [kind for kind, _body in servers.requests if kind == "llm"]
     assert any(e.type == "response.output_audio.delta" for e in events)
     assert events[-1].response.status == "completed"
+
+
+@pytest.mark.asyncio
+async def test_talk_the_app_takes_out_never_reaches_the_ai() -> None:
+    """The app may take a sentence out as soon as it hears of it; the AI then never sees it."""
+    servers = FakeServers([{"text": ["Hi."]}])
+    async with httpx.AsyncClient(transport=httpx.MockTransport(servers.handler)) as client:
+
+        async def send(event: dict[str, Any]) -> None:
+            if event["type"].endswith("input_audio_transcription.completed"):
+                await session.handle({"type": "conversation.item.delete", "item_id": event["item_id"]})
+                done.set()
+
+        done = asyncio.Event()
+        session = vb.Session(send, vb.Backends(_settings(), client), LoudVAD)
+        session.create_response = False
+        await session.start()
+        await session._turns.put(("item-1", np.zeros(16000, dtype=np.int16)))
+        await asyncio.wait_for(done.wait(), 5)
+        await asyncio.sleep(0)
+        assert session.items == []
+        await session.close()

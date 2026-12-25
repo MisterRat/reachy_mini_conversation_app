@@ -144,3 +144,45 @@ def test_still_antennas_mean_say_my_name() -> None:
     ):
         manager = SimpleNamespace(_busy=busy, may_just_talk=lambda value=open_now: value)
         assert MovementManager._antenna_mode(manager) == mode  # type: ignore[arg-type]
+
+
+def test_the_head_moves_with_the_voice_only_when_switched_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Off or unknown: a still head. A change is followed once, both ways; Pollen's software keeps it on."""
+    robot = MagicMock()
+    head = robot_idle.HeadWithVoice(robot)
+    for answer in (httpx.ConnectError("down"), httpx.Response(200, json={"enabled": False}), httpx.Response(500)):
+        _serve(monkeypatch, answer)
+        head.refresh()
+    assert not robot.mock_calls
+
+    _serve(monkeypatch, httpx.Response(200, json={"enabled": True}))
+    head.refresh()
+    head.refresh()
+    robot.enable_wobbling.assert_called_once()
+    _serve(monkeypatch, httpx.Response(200, json={"enabled": False}))
+    head.refresh()
+    robot.disable_wobbling.assert_called_once()
+
+    _serve(monkeypatch, httpx.Response(404))
+    head.refresh()
+    assert robot.enable_wobbling.call_count == 2
+
+
+def test_a_still_antenna_never_stands_straight_up() -> None:
+    """Straight up an antenna trembles: at rest each leans out a little, and no change of mode jumps."""
+    from reachy_mini_conversation_app.moves import REST_ANTENNAS
+
+    mode = ["both"]
+    move = BreathingMove(
+        np.eye(4, dtype=np.float32), REST_ANTENNAS, interpolation_duration=0.0, antenna_mode=lambda: mode[0]
+    )
+    last = np.array(REST_ANTENNAS)
+    for i in range(1, 1800):
+        mode[0] = "both" if i < 300 else "rest" if i < 800 else "one"
+        now = move.evaluate(i / 100)[1]
+        assert now is not None and np.abs(now - last).max() < 0.05
+        last = now
+        if i == 799:
+            np.testing.assert_allclose(now, REST_ANTENNAS, atol=0.002)
+        if i == 1100:  # one antenna moves, the other rests
+            assert min(np.abs(now - np.array(REST_ANTENNAS))) < 0.002
