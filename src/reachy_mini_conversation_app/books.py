@@ -140,6 +140,7 @@ class Reader:
         self._chapter = self._passage = 0
         self._stop_at = math.inf
         self._failures = 0
+        self._watching = False
         self._turn = 0  # goes up when the place is changed by hand
 
     # ------------------------------------------------------------ for the tool
@@ -164,7 +165,9 @@ class Reader:
             self.book_id, self.reading, self._failures = book_id, True, 0
             self._stop_at = self._clock() + minutes * 60 if minutes > 0 else math.inf
             self._go(book, int(mark.get("chapter", 0)), int(mark.get("passage", 0)))
-        threading.Thread(target=self._watch_touch, name="book-touch", daemon=True).start()
+            watch, self._watching = not self._watching, True
+        if watch:  # one at a time, however often it is started
+            threading.Thread(target=self._watch_touch, name="book-touch", daemon=True).start()
         return True
 
     def stop(self) -> bool:
@@ -273,10 +276,12 @@ class Reader:
 
     def _watch_touch(self) -> None:
         """Stop when an antenna is held away from where it was told to be."""
-        if self._antennas is None:
-            return
         turn_off = 0
-        while self.reading:
+        while True:
+            with self._lock:
+                if not self.reading or self._antennas is None:
+                    self._watching = False
+                    return
             time.sleep(0.1)
             try:
                 present, told = self._antennas()

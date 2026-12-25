@@ -226,7 +226,7 @@ class NameGate:
             return True
         if self.engaged() or (item_id is not None and item_id in self._begun_in_time):
             return True
-        logger.info("Not answering (no %r, no conversation going): %s", self.settings.name, transcript)
+        logger.info("Not answering: no %r in it, and no conversation going", self.settings.name)  # not what was said
         self.ignored.append(
             {"text": transcript, "at": time.time(), "suggestion": suggestion(transcript, self.settings.name)}
         )

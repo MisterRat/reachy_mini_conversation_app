@@ -3,6 +3,7 @@
 import os
 from typing import Any
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
@@ -224,3 +225,35 @@ def test_full_faceprints_keep_variety(tmp_path: Path) -> None:
     kept = np.asarray(store.all()[0].faceprints, dtype=np.float32)
     assert len(kept) == faces.MAX_FACEPRINTS
     assert any(float(fp @ _blend(1, 3, 0.5)) > 0.99 for fp in kept)  # the different angle stayed
+
+
+def test_the_people_file_is_only_written_when_something_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Someone known, in view for an hour: seen once, a new view of them learnt now and then."""
+    store = faces.PeopleStore(tmp_path / "people.json")
+    ana = store.add("Ana", [], [_unit(1)])
+    saves: list[int] = []
+    save = store._save
+    monkeypatch.setattr(store, "_save", lambda: (saves.append(1), save()))
+    now = [0.0]
+    watcher = faces.FaceWatcher(MagicMock(), store, lambda: None, lambda text: None, clock=lambda: now[0])
+    for _ in range(1200):
+        now[0] += 3
+        watcher._judge(_unit(1), now[0])
+    assert len(saves) == 2  # greeted twice: it has been over half an hour
+    store.update(ana.id, add_details=["likes tea"])
+    store.update(ana.id, add_details=["likes tea"])
+    assert len(saves) == 3 and faces.PeopleStore(store.path).all()[0].details == ["likes tea"]
+
+    middling = 0.55 * _unit(1) + (1 - 0.55**2) ** 0.5 * _orthogonal(_unit(1), _unit(2))
+    before = len(ana.faceprints)
+    for _ in range(9):  # 27 seconds at one odd angle: learnt once
+        now[0] += 3
+        watcher._on_known(ana, middling, 0.55, now[0])
+    assert len(ana.faceprints) == before + 1
+
+
+def _orthogonal(to: np.ndarray, v: np.ndarray) -> np.ndarray:
+    rest = v - (v @ to) * to
+    return rest / np.linalg.norm(rest)

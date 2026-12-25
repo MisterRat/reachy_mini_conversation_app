@@ -60,7 +60,7 @@ jobs:
         run: uv run --no-sync python fork/ci/app_check.py --out fork-ci-output
       - name: Keep the logs and the network trace
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: conversation-app-${{ github.run_id }}-${{ github.run_attempt }}
           path: fork-ci-output/
