@@ -150,6 +150,7 @@ class PersonalityOps:
         return {
             "instructions": profile.instructions,
             "greeting": profile.greeting or "",
+            "answers_to": list(profile.answers_to),
             "tools_text": "".join(f"{tool_name}\n" for tool_name in enabled_tools),
             "voice": effective_voice or get_default_voice(),
             "uses_default_voice": effective_voice is None,
@@ -199,6 +200,7 @@ class PersonalityOps:
         # through rather than collapsed to None, which means "caller said nothing".
         voice = str(payload["voice"]) if payload.get("voice") is not None else None
         greeting = str(payload["greeting"]) if payload.get("greeting") is not None else None
+        answers_to = payload.get("answers_to")  # a list, or "Zoe, Zoee" as typed; None keeps it
         has_tools_text = "tools_text" in payload
         default_tools = (
             normalize_tool_names(str(payload.get("tools_text") or "").splitlines()) if has_tools_text else None
@@ -212,6 +214,7 @@ class PersonalityOps:
                 greeting,
                 overwrite=overwrite,
                 default_tools=default_tools,
+                answers_to=answers_to if isinstance(answers_to, (list, str)) else None,
             )
         except FileExistsError as exc:
             raise RouteError("profile_exists") from exc
