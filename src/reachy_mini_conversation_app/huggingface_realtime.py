@@ -1664,6 +1664,15 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
                             if self._name_gate.enabled:
                                 self._set_busy(False)  # it may have seemed to hear its name
                             continue
+                        if self._name_gate.ends_conversation(transcript):
+                            # "That's all": no answer, the antennas go still, and it needs its name again.
+                            logger.info("Conversation ended: %s", transcript)
+                            self._emit_transcript("user", transcript, True)
+                            if self._active_response_id is not None:
+                                await self._interrupt_playback(cancel_response_id=self._active_response_id)
+                            self._name_gate.end_conversation()
+                            self._set_busy(False)
+                            continue
                         if not self._name_gate.should_answer(transcript, getattr(event, "item_id", None)):
                             self._set_busy(False)
                             continue

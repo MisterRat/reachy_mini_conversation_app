@@ -143,6 +143,10 @@ It uses the voice server's `create_response: false`: the server transcribes each
 waits; the app asks for an answer only when it should. Sentences it doesn't answer stay in the
 conversation as context.
 
+**Ending it.** "End follow-up", "That's all", "We're done" or "Never mind", as the whole sentence (a "thanks" or the
+name may be with it), closes the follow-up window at once: no answer, the antennas go still, and the next sentence
+needs the name. During a game or recipe only "End follow-up" does.
+
 **Other spellings.** Each personality can list other ways speech recognition writes the name
 (`answers_to` in its `profile.md`, for example `answers_to = ["Zoe", "Zoee"]` for Zoey). Reachy
 answers to those too, and the AI is told they are its name, so it never corrects anyone. The

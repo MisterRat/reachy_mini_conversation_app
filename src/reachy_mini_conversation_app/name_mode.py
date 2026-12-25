@@ -34,6 +34,28 @@ NAME_ENV = "REACHY_MINI_NAME"
 FOLLOW_UP_ENV = "REACHY_MINI_NAME_FOLLOW_UP_SECONDS"
 DEFAULT_NAME = "Reachy"
 DEFAULT_FOLLOW_UP_S = 8.0
+# Said on their own, these end the follow-up window (see NameGate.ends_conversation). Apostrophes split words.
+_END_FOLLOW_UP = {
+    "end follow up",
+    "end followup",
+    "end the follow up",
+    "end the followup",
+    "end of follow up",
+    "stop follow up",
+}
+_THATS_ALL = {
+    "that s all",
+    "thats all",
+    "that is all",
+    "that will be all",
+    "that ll be all",
+    "we re done",
+    "were done",
+    "we are done",
+    "never mind",
+    "nevermind",
+}
+_POLITE = {"thanks", "thank", "you", "okay", "ok", "alright", "no", "and", "well", "please", "for", "now", "hey"}
 _WORD = re.compile(r"[^\W\d_]+", re.UNICODE)
 
 
@@ -213,6 +235,28 @@ class NameGate:
     def may_interrupt(self) -> bool:
         """Return True when speech may cut the robot off: always with the mode off, else only someone it's talking with."""
         return not self.enabled or self.engaged()
+
+    def ends_conversation(self, transcript: str) -> bool:
+        """Whether this sentence only says that the conversation is over ("That's all, thanks").
+
+        Only with the mode on and a conversation going (or the name said), and only when it is the whole sentence.
+        While a game or recipe is on, "we're done" is for that: then only "end follow-up" counts.
+        """
+        if not self.enabled:
+            return False
+        words = _words(transcript)
+        names = {_sound_key("".join(_words(n))) for n in self.names()}
+        named = heard_any(transcript, self.settings.name, self.names()[1:])
+        kept = " ".join(w for w in words if w not in _POLITE and not (named and _sound_key(w) in names))
+        ends = _END_FOLLOW_UP if self._thinking_time() > 0 else _END_FOLLOW_UP | _THATS_ALL
+        return kept in ends and (named or self.engaged())
+
+    def end_conversation(self) -> None:
+        """Close the follow-up window now: the next sentence needs the name again."""
+        self._replying = False
+        self._replied = False
+        self._follow_up_until = 0.0
+        self._begun_in_time.clear()
 
     def reply_started(self) -> None:
         """Note that the robot started a reply."""
