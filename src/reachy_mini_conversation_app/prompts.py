@@ -1,10 +1,11 @@
 """Resolve active profile prompts, voice and language settings."""
 
+import os
 import logging
 from pathlib import Path
 
 from reachy_mini_conversation_app.config import HF_SPEECH_LANGUAGES, config, get_default_voice
-from reachy_mini_conversation_app.memory import format_memory_for_prompt
+from reachy_mini_conversation_app.name_mode import NAME_ENV
 from reachy_mini_conversation_app.profile_store import (
     DEFAULT_PROFILE_NAME,
     ProfileDefinition,
@@ -38,9 +39,11 @@ def get_session_instructions(instance_path: str | Path | None = None) -> str:
     """Return instructions for the active profile with memory context and its language."""
     selected_profile = config.REACHY_MINI_CUSTOM_PROFILE
     profile_name = selected_profile or DEFAULT_PROFILE_NAME
+    answers_to: tuple[str, ...] = ()
     try:
         profile = _active_profile()
         instructions = profile.instructions.strip()
+        answers_to = profile.answers_to
     except (FileNotFoundError, ProfileFormatError) as exc:
         logger.warning("Failed to load profile %r: %s", profile_name, exc)
         instructions = ""
@@ -66,10 +69,24 @@ def get_session_instructions(instance_path: str | Path | None = None) -> str:
             "whatever language these instructions are written in."
         )
 
-    memory_prompt = format_memory_for_prompt(instance_path)
-    if memory_prompt:
-        return f"{memory_prompt}\n\n{instructions}"
+    if answers_to:
+        instructions = f"{instructions}\n\n{other_spellings_note(answers_to)}"
+
+    # What Reachy remembers is kept with each person (face recognition tells it who
+    # is there, with what it knows about them): no memory about "the user" here.
     return instructions
+
+
+def other_spellings_note(answers_to: tuple[str, ...] | list[str], name: str | None = None) -> str:
+    """Tell the model that the other spellings of its name are its name, so it doesn't correct anyone."""
+    name = name if name is not None else os.environ.get(NAME_ENV, "").strip()
+    yours = f"your name ({name})" if name else "your name"
+    spellings = ", ".join(f'"{a}"' for a in answers_to)
+    return (
+        f"What people say reaches you through speech recognition, which sometimes writes {yours} as "
+        f"{spellings}. When you see one of these, the person said your name correctly: answer as you "
+        "would to your name, and never correct them or mention how it was written."
+    )
 
 
 def get_session_voice(default: str | None = None) -> str:
