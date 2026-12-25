@@ -424,6 +424,7 @@ class NameListener:
 
     LEAD = int(0.4 * RATE)  # sound kept from before it got louder, so the start of a name isn't lost
     HOLD_S = 1.2  # keeps listening this long after it got quiet
+    PIECE = int(0.06 * RATE)  # sound taken at a time while listening: smaller pieces cost far more work
     REST_S = 1.5  # after hearing a name, before it can be heard again
 
     def __init__(self, names: Callable[[], Sequence[str]], heard: Callable[[str], None]) -> None:
@@ -491,12 +492,14 @@ class NameListener:
             rate, raw = item
             # Behind? Take everything waiting in one go: that is much less work than piece by piece.
             pieces = [raw.reshape(-1)]
-            while len(pieces) < 25 and not self._queue.empty():
+            waiting = len(pieces[0])
+            while waiting < rate // 2 and (not self._queue.empty() or (awake and waiting * RATE < self.PIECE * rate)):
                 more = self._queue.get()
                 if more is None:
                     return
                 if more[0] == rate:
                     pieces.append(more[1].reshape(-1))
+                    waiting += len(pieces[-1])
             sound: Floats = np.asarray(np.concatenate(pieces) / 32768, dtype=np.float32)
             if rate != RATE:
                 n = int(round(len(sound) * RATE / rate))

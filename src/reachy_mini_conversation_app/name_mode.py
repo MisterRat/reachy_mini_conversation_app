@@ -218,13 +218,17 @@ class NameGate:
         if item_id and self.enabled and self.engaged():
             self._begun_in_time.append(item_id)
 
+    def in_time(self, item_id: str | None) -> bool:
+        """Whether a sentence belongs to the conversation: one is going, or was when they began to talk."""
+        return self.engaged() or (item_id is not None and item_id in self._begun_in_time)
+
     def should_answer(self, transcript: str, item_id: str | None = None) -> bool:
         """Return True when the robot should answer this sentence (always, with the mode off)."""
         if not self.enabled:
             return True
         if heard_any(transcript, self.settings.name, self.names()[1:]):
             return True
-        if self.engaged() or (item_id is not None and item_id in self._begun_in_time):
+        if self.in_time(item_id):
             return True
         logger.info("Not answering: no %r in it, and no conversation going", self.settings.name)  # not what was said
         self.ignored.append(
@@ -236,10 +240,11 @@ class NameGate:
         """Return True when speech may cut the robot off: always with the mode off, else only someone it's talking with."""
         return not self.enabled or self.engaged()
 
-    def ends_conversation(self, transcript: str) -> bool:
+    def ends_conversation(self, transcript: str, item_id: str | None = None) -> bool:
         """Whether this sentence only says that the conversation is over ("That's all, thanks").
 
-        Only with the mode on and a conversation going (or the name said), and only when it is the whole sentence.
+        Only with the mode on and a conversation going when they began to say it (or the name said), and
+        only when it is the whole sentence.
         While a game or recipe is on, "we're done" is for that: then only "end follow-up" counts.
         """
         if not self.enabled:
@@ -249,7 +254,7 @@ class NameGate:
         named = heard_any(transcript, self.settings.name, self.names()[1:])
         kept = " ".join(w for w in words if w not in _POLITE and not (named and _sound_key(w) in names))
         ends = _END_FOLLOW_UP if self._thinking_time() > 0 else _END_FOLLOW_UP | _THATS_ALL
-        return kept in ends and (named or self.engaged())
+        return kept in ends and (named or self.in_time(item_id))
 
     def end_conversation(self) -> None:
         """Close the follow-up window now: the next sentence needs the name again."""

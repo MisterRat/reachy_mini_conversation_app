@@ -14,13 +14,16 @@ import logging
 import threading
 import urllib.error
 import urllib.request
+from typing import Protocol
 from dataclasses import dataclass
 
 
 logger = logging.getLogger(__name__)
 
 IDLE_URL = "http://127.0.0.1:8000/api/idle"
+WOBBLING_URL = "http://127.0.0.1:8000/api/media/wobbling"
 REFRESH_S = 10.0
+WOBBLING_REFRESH_S = 2.0
 
 
 @dataclass(frozen=True)
@@ -105,6 +108,71 @@ class RobotIdle:
 
     def stop(self) -> None:
         """Stop refreshing."""
+        self._stop.set()
+
+    def _run(self) -> None:
+        while True:
+            self.refresh()
+            if self._stop.wait(self._refresh_s):
+                return
+
+
+class MovesWithSound(Protocol):
+    """The robot, as far as moving its head along with its voice goes."""
+
+    def enable_wobbling(self) -> None:
+        """Move the head along with sound."""
+
+    def disable_wobbling(self) -> None:
+        """Keep the head still while it talks."""
+
+
+class HeadWithVoice:
+    """Moves the head along with the app's voice only if that is switched on (Studio, Quick settings).
+
+    The choice is kept by the robot software and followed within seconds. Pollen's robot
+    software has no such choice: the head then always moves along, as in Pollen's app.
+    """
+
+    def __init__(self, robot: MovesWithSound, url: str = WOBBLING_URL, refresh_s: float = WOBBLING_REFRESH_S) -> None:
+        """Start with a still head until the robot answers."""
+        self._robot, self._url, self._refresh_s = robot, url, refresh_s
+        self._on = False
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def refresh(self) -> None:
+        """Read the choice once and follow it."""
+        try:
+            with urllib.request.urlopen(self._url, timeout=3.0) as r:  # noqa: S310 - the robot's own API
+                wanted = json.loads(r.read().decode("utf-8"))["enabled"] is True
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (404, 405):
+                return
+            wanted = True
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            logger.debug("Head movement choice not read: %s", exc)
+            return  # keep the last one
+        if wanted == self._on:
+            return
+        try:
+            if wanted:
+                self._robot.enable_wobbling()
+            else:
+                self._robot.disable_wobbling()
+        except Exception as exc:  # noqa: BLE001 - tried again in a moment; the conversation goes on
+            logger.warning("Couldn't change the head movement while talking: %s", exc)
+            return
+        self._on = wanted
+
+    def start(self) -> None:
+        """Follow the choice in the background."""
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._run, name="head-with-voice", daemon=True)
+            self._thread.start()
+
+    def stop(self) -> None:
+        """Stop following."""
         self._stop.set()
 
     def _run(self) -> None:

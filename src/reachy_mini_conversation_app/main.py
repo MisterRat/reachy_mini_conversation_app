@@ -21,6 +21,7 @@ from reachy_mini_conversation_app.utils import (
     log_connection_troubleshooting,
 )
 from reachy_mini_conversation_app.config import resolve_instance_path
+from reachy_mini_conversation_app.robot_idle import HeadWithVoice
 
 
 if TYPE_CHECKING:
@@ -374,8 +375,9 @@ def run(
     deps.listening.begin()  # still not listening, if a pause was on when the app stopped
     # Audio-reactive head motion is driven by the daemon's wobbler, which
     # taps the media pipeline at push_audio_sample. The console stream pushes
-    # assistant audio through that pipeline directly.
-    robot.enable_wobbling()
+    # assistant audio through that pipeline directly. Only if it is switched on.
+    head_with_voice = HeadWithVoice(robot)
+    head_with_voice.start()
 
     timeout_minutes = resolve_app_timeout_minutes()
     if timeout_minutes is not None:
@@ -395,6 +397,7 @@ def run(
             app_stop_event.wait()
 
         logger.info("App stop event detected, shutting down...")
+        head_with_voice.stop()
         try:
             stream_manager.close()
         except Exception as e:

@@ -164,3 +164,18 @@ def test_protection_applies_to_an_app_already_serving() -> None:
     app.router.middleware_stack.token_source = lambda: TOKEN
     assert client.get("/late").status_code == 401
     assert client.get("/late", headers={"X-Reachy-Token": TOKEN}).status_code == 200
+
+
+def test_numpy_keeps_to_one_thread() -> None:
+    """Its helper threads wait by spinning, which kept all four processors of the robot busy."""
+    import sys
+    import subprocess
+
+    code = (
+        "import reachy_mini_conversation_app, os, sys\n"
+        "assert 'numpy' not in sys.modules\n"
+        "print(os.environ['OPENBLAS_NUM_THREADS'], os.environ['OMP_NUM_THREADS'])"
+    )
+    env = {k: v for k, v in os.environ.items() if not k.endswith("_NUM_THREADS")}
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, check=True).stdout
+    assert out.split() == ["1", "1"]
