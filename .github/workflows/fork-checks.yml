@@ -75,6 +75,11 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           lfs: true
+      - name: Install system dependencies (to build pycairo when it isn't cached)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install --no-install-recommends -y -q libcairo2-dev libgirepository1.0-dev \
+            gir1.2-gst-plugins-base-1.0
       - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990  # v8.3.2
         with:
           python-version: "3.12"

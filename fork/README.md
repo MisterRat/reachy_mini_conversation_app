@@ -128,6 +128,16 @@ an answer nor cuts it off mid-sentence; the person it's talking with still can.
 | `REACHY_MINI_NAME_MODE` | `false` | on / off |
 | `REACHY_MINI_NAME` | `Reachy` | the name; matched the way speech recognition spells it ("Richie", "Ritchie", "Reachie"…), not words that merely sound close ("reach", "ready") |
 | `REACHY_MINI_NAME_FOLLOW_UP_SECONDS` | `8` | follow-up window after each reply; `0` = the name every time |
+| `REACHY_MINI_NAME_LISTENER` | `true` | hear the name on the robot itself, so the antennas react at once |
+
+**Hearing the name at once** (`name_listener.py`). The text of a sentence only comes when the sentence is over. So
+the robot also listens for its name itself, in the sound: a small model of our own (2.8 MB with everything, run with
+numpy, no extra packages) turns sound into speech sounds, and a scorer checks whether the sounds of the name went by.
+When they do, both antennas start moving, usually within 0.2 seconds of the name and while you are still talking. Only
+the antennas depend on it: whether Reachy answers is still decided from the text. It listens for the name and the
+personality's other spellings, and works for any name with nothing to record or teach; `name.hearing` tells how well a
+name will do ("Bo" or "Kit" are too short, Studio warns about those). Nothing is stored or sent, and in a quiet room
+it does nothing at all. How the model was made, and credits, are in `scripts/name_listener`.
 
 It uses the voice server's `create_response: false`: the server transcribes each sentence and
 waits; the app asks for an answer only when it should. Sentences it doesn't answer stay in the
