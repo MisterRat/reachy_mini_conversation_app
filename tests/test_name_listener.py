@@ -1,5 +1,6 @@
 """Hearing the robot's name in the sound itself, for any name, without anything to teach."""
 
+import math
 import time
 import asyncio
 from typing import Any
@@ -156,6 +157,8 @@ async def test_antennas_react_and_settle_when_nothing_follows(monkeypatch: pytes
     busy: list[bool] = []
     monkeypatch.setattr(handler, "_set_busy", busy.append)
     handler._name_heard_check, handler._someone_talking = None, True
+    handler._voice_until, handler._name_sound_at = -math.inf, -math.inf
+    handler._voice_started()
     handler._on_name_heard()
     assert busy == [True]
     await asyncio.sleep(0.12)
@@ -163,6 +166,33 @@ async def test_antennas_react_and_settle_when_nothing_follows(monkeypatch: pytes
     handler._someone_talking = False
     await asyncio.sleep(0.12)
     assert busy == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_a_heater_is_not_a_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The listener may take a fan for a name: without a voice nothing moves. The voice may come just after."""
+    from reachy_mini_conversation_app import huggingface_realtime as hr
+
+    handler = hr.HuggingFaceRealtimeHandler.__new__(hr.HuggingFaceRealtimeHandler)
+    busy: list[bool] = []
+    monkeypatch.setattr(handler, "_set_busy", busy.append)
+    handler._name_heard_check, handler._someone_talking = None, False
+    handler._voice_until, handler._name_sound_at = -math.inf, -math.inf
+    handler._on_name_heard()
+    assert busy == []
+    handler._name_sound_at -= 5  # a voice long after it is something else
+    handler._voice_started()
+    assert busy == []
+
+    handler._voice_until = time.monotonic() - 5  # nobody talks any more
+    handler._on_name_heard()
+    assert busy == []
+    handler._voice_started()  # the voice detector was a moment slower than the listener
+    assert busy == [True]
+    handler._voice_until = time.monotonic() - 0.2  # the name was the last thing said
+    handler._on_name_heard()
+    assert busy == [True, True]
+    handler._forget_name_heard()
 
 
 @pytest.mark.asyncio
@@ -190,6 +220,7 @@ async def test_microphone_to_antennas(monkeypatch: pytest.MonkeyPatch, sound: di
     handler, busy = app(on=True)
     await handler.receive((16000, np.zeros(1600, np.int16)))
     assert handler._name_listener is not None
+    handler._voice_started()  # the voice detector's part (it is on the other side of the connection)
     for i in range(0, len(sound["reachy"]), 1600):
         await handler.receive((16000, sound["reachy"][i : i + 1600]))
         await asyncio.sleep(0.1)

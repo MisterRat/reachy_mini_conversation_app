@@ -532,7 +532,7 @@ class NameListener:
                 hit = self._scorer.step(line)
                 if hit is not None and rest <= 0:
                     rest = self.REST_S
-                    logger.info("Heard its name (%s)", hit.name)
+                    logger.debug("Sounds like its name (%s)", hit.name)
                     self._heard(hit.name)
             if quiet_for > self.HOLD_S:
                 awake = False
