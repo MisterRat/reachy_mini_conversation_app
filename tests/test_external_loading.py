@@ -183,9 +183,9 @@ def test_tool_registry_reloads_when_profile_changes(monkeypatch: pytest.MonkeyPa
     reloaded_tool_names = {spec["name"] for spec in core_tools_mod.get_tool_specs()}
     assert "camera" in reloaded_tool_names
     assert "move_head" in reloaded_tool_names
-    assert "sweep_look" not in reloaded_tool_names
+    assert "sweep_look" in reloaded_tool_names  # every personality gets every built-in tool
     assert "camera" in core_tools_mod.ALL_TOOLS
-    assert "sweep_look" not in core_tools_mod.ALL_TOOLS
+    assert "sweep_look" in core_tools_mod.ALL_TOOLS
 
 
 def test_forced_tool_registry_reload_does_not_duplicate_shared_tool(
@@ -245,5 +245,5 @@ def test_tool_registry_reads_wait_for_forced_reload(
         spec_names = {spec["name"] for spec in read_future.result(timeout=1.0)}
 
     assert "move_head" in spec_names
-    assert "sweep_look" not in spec_names
+    assert "sweep_look" in spec_names  # every personality gets every built-in tool
     assert spec_names == set(core_tools_mod.get_tools())

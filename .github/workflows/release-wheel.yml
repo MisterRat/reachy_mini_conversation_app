@@ -1,0 +1,73 @@
+# Attach the installable wheel to a fork release (vX.Y.Z-local...).
+#
+# Reachy Mini Local Studio downloads this wheel on the user's computer, checks it
+# against GitHub's SHA-256 and installs it on the robot, so the robot needs no
+# Git, Git LFS or build tools. Built from the tag with the LFS files (the
+# personality avatars), and refused if any file in it is still an LFS pointer.
+#
+# Runs after each release (from "Follow Pollen's releases"), or by hand:
+# Actions -> "Attach the wheel to a release" -> Run workflow (tag).
+name: Attach the wheel to a release
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+    secrets:
+      SYNC_TOKEN:
+        required: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Fork release, e.g. v1.3.1-local.2"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  wheel:
+    name: Wheel for ${{ inputs.tag }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          ref: ${{ inputs.tag }}
+          lfs: true
+
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990  # v8.3.2
+
+      - name: Build
+        run: uv build --wheel --out-dir dist
+
+      - name: Check the wheel
+        run: |
+          set -euo pipefail
+          whl=$(ls dist/*.whl)
+          python3 - "$whl" <<'EOF'
+          import sys, zipfile
+          path = sys.argv[1]
+          with zipfile.ZipFile(path) as z:
+              names = z.namelist()
+              pointers = [n for n in names
+                          if z.getinfo(n).file_size < 1024
+                          and z.read(n).startswith(b"version https://git-lfs.github.com/spec")]
+              must = ["reachy_mini_conversation_app/local_first.py",
+                      "reachy_mini_conversation_app/name_mode.py",
+                      "reachy_mini_conversation_app/bundled/vad/silero_vad_16k_op15.onnx"]
+              missing = [m for m in must if m not in names]
+          if pointers or missing:
+              sys.exit(f"bad wheel: LFS pointers {pointers}, missing {missing}")
+          print(f"{path}: {len(names)} files, no LFS pointers")
+          EOF
+          sha256sum dist/*.whl | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Attach it to the release
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN || github.token }}
+          TAG: ${{ inputs.tag }}
+        run: gh release upload "$TAG" dist/*.whl --clobber --repo "$GITHUB_REPOSITORY"

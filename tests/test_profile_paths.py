@@ -82,6 +82,21 @@ def test_prompts_load_from_compact_builtin_profile(tmp_path: Path, monkeypatch: 
     assert prompts_mod.get_session_instructions(instance_path=tmp_path) == expected
 
 
+def test_global_prompt_goes_before_every_personality(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The global instructions come first, whichever personality is active."""
+    monkeypatch.setattr(config, "PROFILES_DIRECTORY", DEFAULT_PROFILES_DIRECTORY)
+    file = tmp_path / prompts_mod.GLOBAL_PROMPT_FILE
+    text = 'Use "short" sentences.\nNo lists.'
+    for name in (None, "mad_scientist_assistant"):
+        monkeypatch.setattr(config, "REACHY_MINI_CUSTOM_PROFILE", name)
+        file.unlink(missing_ok=True)
+        own = prompts_mod.get_session_instructions(instance_path=tmp_path)
+        file.write_text(text + "\n", encoding="utf-8")
+        assert prompts_mod.get_session_instructions(instance_path=tmp_path) == f"{text}\n\n{own}"
+    file.write_bytes(b"\xff\xfe\xfa")  # unreadable: the personality still works
+    assert prompts_mod.get_session_instructions(instance_path=tmp_path) == own
+
+
 def test_default_session_instructions_load_from_default_profile(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

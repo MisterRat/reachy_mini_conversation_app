@@ -24,7 +24,7 @@ LEGACY_TOOLS_FILENAME = "tools.txt"
 LEGACY_VOICE_FILENAME = "voice.txt"
 LEGACY_GREETING_FILENAME = "greeting.txt"
 _FRONT_MATTER_DELIMITER = "+++"
-_PROFILE_METADATA_FIELDS = {"schema_version", "default_tools", "voice", "greeting", "hidden"}
+_PROFILE_METADATA_FIELDS = {"schema_version", "default_tools", "voice", "greeting", "hidden", "answers_to"}
 # Tool IDs that saved profiles and overrides may still list, mapped to the tool that replaced them.
 _REPLACED_TOOL_NAMES = {"pollen_robotics_reachy_mini_time_tool__get_time": "get_time"}
 _STORE_LOCK = threading.Lock()
@@ -43,6 +43,23 @@ class ProfileDefinition:
     voice: str | None
     greeting: str | None
     hidden: bool
+    #: Other spellings the robot answers to in name-only mode, the way speech
+    #: recognition writes its name ("Zoe" for "Zoey").
+    answers_to: tuple[str, ...] = ()
+
+
+def clean_answers_to(names: Iterable[str] | str) -> list[str]:
+    """Clean the other spellings a personality answers to: trimmed, no blanks, no repeats.
+
+    Accepts a list, or a comma-separated string as typed in a settings box.
+    """
+    items = names.split(",") if isinstance(names, str) else list(names)
+    out: list[str] = []
+    for item in items:
+        name = " ".join(str(item).split())[:40]
+        if name and name.casefold() not in {o.casefold() for o in out}:
+            out.append(name)
+    return out[:20]
 
 
 def canonical_profile_name(profile: str | None) -> str:
@@ -120,6 +137,10 @@ def _parse_profile_document(source_path: Path) -> ProfileDefinition:
     if not isinstance(hidden, bool):
         raise ProfileFormatError(f"Invalid hidden flag in {source_path}: expected a boolean.")
 
+    raw_answers = metadata.get("answers_to", [])
+    if not isinstance(raw_answers, list) or not all(isinstance(a, str) for a in raw_answers):
+        raise ProfileFormatError(f"Invalid answers_to in {source_path}: expected a list of strings.")
+
     instructions = "\n".join(lines[closing_index + 1 :]).strip()
     if not instructions:
         raise ProfileFormatError(f"Profile {source_path} has an empty instruction body.")
@@ -129,6 +150,7 @@ def _parse_profile_document(source_path: Path) -> ProfileDefinition:
         voice=_optional_string(metadata, "voice", source_path),
         greeting=_optional_string(metadata, "greeting", source_path),
         hidden=hidden,
+        answers_to=tuple(clean_answers_to(raw_answers)),
     )
 
 
@@ -247,6 +269,7 @@ def write_profile(
     greeting: str | None = None,
     hidden: bool = False,
     overwrite: bool = True,
+    answers_to: Iterable[str] = (),
 ) -> Path:
     """Atomically write one declarative profile document."""
     if not instructions.strip():
@@ -261,6 +284,9 @@ def write_profile(
         lines.append(f"voice = {json.dumps(voice.strip(), ensure_ascii=False)}")
     if greeting and greeting.strip():
         lines.append(f"greeting = {json.dumps(greeting.strip(), ensure_ascii=False)}")
+    answers = clean_answers_to(answers_to)
+    if answers:
+        lines.append(f"answers_to = {json.dumps(answers, ensure_ascii=False)}")
     lines.extend(
         ["default_tools = [", *[f"  {json.dumps(name)}," for name in normalize_tool_names(default_tools)], "]"]
     )

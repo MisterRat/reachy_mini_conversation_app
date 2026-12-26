@@ -21,6 +21,7 @@ from reachy_mini_conversation_app.utils import (
     log_connection_troubleshooting,
 )
 from reachy_mini_conversation_app.config import resolve_instance_path
+from reachy_mini_conversation_app.robot_idle import HeadWithVoice
 
 
 if TYPE_CHECKING:
@@ -157,6 +158,18 @@ def run(
     # After the .env: what the user changed through the UI wins over it.
     load_settings_into_runtime(instance_path)
 
+    # The built-in voice server (voice_bridge.py), when the user chose it: the app talks to it here.
+    from reachy_mini_conversation_app.voice_bridge import apply_bridge
+
+    try:
+        bridge_url = apply_bridge(instance_path)
+    except Exception as e:
+        logger.error("Built-in voice server did not start: %s", e)
+        bridge_url = None
+    if bridge_url:
+        config.HF_REALTIME_CONNECTION_MODE = HF_LOCAL_CONNECTION_MODE
+        config.HF_REALTIME_WS_URL = bridge_url
+
     logger.info(
         "Configured Hugging Face realtime backend, connection mode: %s",
         get_hf_connection_selection().mode,
@@ -201,6 +214,26 @@ def run(
         instance_path=instance_path,
         # --no-camera is a hard off; otherwise the persisted vision.* switch decides.
         camera_enabled=not args.no_camera and config.CAMERA_ENABLED,
+    )
+
+    from reachy_mini_conversation_app.assistant import Listening
+    from reachy_mini_conversation_app.listening_pose import pose_mover
+
+    deps.listening = Listening(
+        instance_path, pose_mover(movement_manager), lambda: robot.get_present_antenna_joint_positions()
+    )
+
+    from reachy_mini_conversation_app.books import Reader
+    from reachy_mini_conversation_app.activities import Activities
+
+    deps.activities = Activities()
+
+    deps.reader = Reader(
+        instance_path,
+        lambda: (
+            robot.get_present_antenna_joint_positions(),
+            movement_manager.get_status()["last_commanded_pose"]["antennas"],
+        ),
     )
 
     def build_handler() -> ConversationHandler:
@@ -339,10 +372,12 @@ def run(
 
     # Each async service → its own thread/loop
     movement_manager.start()
+    deps.listening.begin()  # still not listening, if a pause was on when the app stopped
     # Audio-reactive head motion is driven by the daemon's wobbler, which
     # taps the media pipeline at push_audio_sample. The console stream pushes
-    # assistant audio through that pipeline directly.
-    robot.enable_wobbling()
+    # assistant audio through that pipeline directly. Only if it is switched on.
+    head_with_voice = HeadWithVoice(robot)
+    head_with_voice.start()
 
     timeout_minutes = resolve_app_timeout_minutes()
     if timeout_minutes is not None:
@@ -362,6 +397,7 @@ def run(
             app_stop_event.wait()
 
         logger.info("App stop event detected, shutting down...")
+        head_with_voice.stop()
         try:
             stream_manager.close()
         except Exception as e:
