@@ -42,6 +42,10 @@ is passed on as written (Kokoro mixes such as `af_bella(.5)+af_sky(.5)` included
 contacted but the addresses you set. Keeping the last few things heard as sound files (to check the
 microphone) is off by default; at most 10 are kept, none older than 24 hours.
 
+**An AI model that can't see pictures** still works: when the server refuses a picture, the bridge asks again
+without it, and sends that model no more pictures and no `camera` tool until the app restarts. The model is told
+that it can't see, so it doesn't guess.
+
 ## People Reachy knows
 
 Off by default (`faces.py`). While Reachy talks on its own, it takes a photo every 3 seconds (the
@@ -75,7 +79,7 @@ Optional: `REACHY_MINI_WEATHER_PLACE` (what to call home), `REACHY_MINI_WEATHER_
   the app sets them and says what they are for, once nobody is talking. With other robot software
   the two tools aren't offered.
 - **`stop_listening`**: microphone and camera off in this app for some minutes, head down and
-  antennas folded meanwhile. Ends by itself, by touching an antenna, or from Studio; it outlives a
+  antennas folded meanwhile. Ends by itself, by pushing an antenna, or from Studio; it outlives a
   restart of the app. (Video or hold-to-talk that someone starts in Studio is separate.)
 - **Speaking first**: Reachy greets people it recognises by itself unless
   `REACHY_MINI_SPEAK_FIRST=false`, or it is within `REACHY_MINI_QUIET_HOURS` (`22:00-07:00`; none by
@@ -106,7 +110,7 @@ days, or with the person.
 `books.py` and the **`read_book`** tool, offered once Studio has put a book in `books/` (chapters of short
 passages as JSON) and the built-in voice is used. The text goes straight to the voice (`read_aloud` in a
 `response.create`'s metadata, see `voice_bridge.py`), never through the AI, so it is read word for word. Between
-passages Reachy listens; touching an antenna stops it. Bookmarks are kept in `books/bookmarks.json`.
+passages Reachy listens; pushing an antenna stops it. Bookmarks are kept in `books/bookmarks.json`.
 
 ## Cooking, games and language practice
 
