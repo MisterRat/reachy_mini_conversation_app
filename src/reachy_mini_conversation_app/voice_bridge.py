@@ -291,6 +291,54 @@ def split_sentences(buffer: str, final: bool) -> tuple[list[str], str]:
     return parts, rest
 
 
+# ---------------------------------------------------------------- AI models that can't see
+
+# What takes a picture's place for a model that takes none.
+NO_PICTURE = (
+    "[A picture was here, but this AI model can't see pictures. If it matters, say that you can't see "
+    "right now; never guess what was in it.]"
+)
+CANT_SEE = (
+    "Right now you can't see: there is no camera tool, and no pictures reach you. If someone asks what "
+    "you see, say that you can't see at the moment. Never guess."
+)
+CAMERA_TOOL = "camera"
+
+_ABOUT_PICTURES = re.compile(r"multi-?modal|image|vision|picture", re.I)
+_REFUSED = re.compile(
+    r"(not|n't|no|un)[ -]?(currently )?(support|accept|allow|a (multimodal|vision))"
+    r"|only (supports? |accepts? )?text|text[- ]only|no endpoints found"
+    r"|at most 0 image|mmproj|not a (multimodal|vision)",
+    re.I,
+)
+
+
+def refuses_pictures(text: str) -> bool:
+    """Whether a server's error says that the model takes no pictures (not that one picture was wrong)."""
+    if re.search(r"(expected|must be|should be|valid) (a )?(str|string)\b", text, re.I) and "list" in text.lower():
+        return True  # a message with a picture is a list of parts; this one only knows plain text
+    if re.search(r"format|too large|too big|size|resolution|decode|download|url", text, re.I) and not re.search(
+        r"multi-?modal|model|mmproj|endpoints", text, re.I
+    ):
+        return False
+    return bool(_ABOUT_PICTURES.search(text) and _REFUSED.search(text))
+
+
+def _has_pictures(messages: list[dict[str, Any]]) -> bool:
+    return any(isinstance(m.get("content"), list) for m in messages)
+
+
+def _without_pictures(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return the same conversation in words only."""
+    out = []
+    for m in messages:
+        if isinstance(m.get("content"), list):
+            words = [str(p.get("text") or "") for p in m["content"] if p.get("type") == "text"]
+            m = {**m, "content": "\n".join([w for w in words if w] + [NO_PICTURE])}
+        out.append(m)
+    return out
+
+
 # ---------------------------------------------------------------- the user's servers
 
 
@@ -303,6 +351,7 @@ class Backends:
         self.client = client or httpx.AsyncClient(timeout=HTTP_TIMEOUT, follow_redirects=True)
         self._refused_voices: set[str] = set()
         self._thinking_unsupported = False
+        self._text_only: set[tuple[str, str]] = set()  # (server, model) that took no pictures; until a restart
 
     @staticmethod
     def _headers(key: str) -> dict[str, str]:
@@ -361,6 +410,14 @@ class Backends:
         url, key = self.settings.endpoint("llm")
         if not url:
             raise BridgeError("No AI model server is set up.")
+        model = (url, self.settings.llm_model)
+        if model in self._text_only:
+            messages = _without_pictures(messages)
+            if messages and messages[0]["role"] == "system":
+                messages = [{**messages[0], "content": f"{messages[0]['content']}\n\n{CANT_SEE}"}, *messages[1:]]
+            else:
+                messages = [{"role": "system", "content": CANT_SEE}, *messages]
+            tools = [t for t in tools if (t.get("function") or {}).get("name") != CAMERA_TOOL]
         body: dict[str, Any] = {"model": self.settings.llm_model, "messages": messages, "stream": True}
         if tools:
             body["tools"] = tools
@@ -379,6 +436,16 @@ class Backends:
                     self._thinking_unsupported = True
                     async for piece in self.chat(messages, tools):
                         yield piece
+                    return
+                if r.status_code not in (401, 403, 404, 429) and _has_pictures(messages):
+                    # Ask again in words only. Remember it only when the server says that the model
+                    # can't see, and only once it did answer without the picture.
+                    logger.info("The AI server failed on a picture (HTTP %s); asking without it", r.status_code)
+                    async for piece in self.chat(_without_pictures(messages), tools):
+                        yield piece
+                    if refuses_pictures(text):
+                        logger.info("The AI model takes no pictures; not sending it any from now on")
+                        self._text_only.add(model)
                     return
                 _raise_for(r, "The AI model")
             if "text/event-stream" not in r.headers.get("content-type", ""):

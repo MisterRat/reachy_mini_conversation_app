@@ -426,3 +426,67 @@ async def test_talk_the_app_takes_out_never_reaches_the_ai() -> None:
         await asyncio.sleep(0)
         assert session.items == []
         await session.close()
+
+
+PICTURE = {
+    "role": "user",
+    "content": [
+        {"type": "text", "text": "what is this"},
+        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AA=="}},
+    ],
+}
+CAMERA = {"type": "function", "function": {"name": "camera", "description": "", "parameters": {}}}
+WAVE = {"type": "function", "function": {"name": "wave", "description": "", "parameters": {}}}
+
+
+async def _ask_with_pictures(error: str, status: int, turns: int = 2) -> tuple[list[Any], list[dict[str, Any]]]:
+    """Talk to an AI server that answers *error* whenever a message has a picture."""
+    bodies: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        bodies.append(body)
+        if any(isinstance(m["content"], list) for m in body["messages"]):
+            return httpx.Response(status, json={"detail": error})
+        sse = 'data: {"choices": [{"delta": {"content": "Hi."}}]}\n\ndata: [DONE]\n\n'
+        return httpx.Response(200, content=sse.encode(), headers={"content-type": "text/event-stream"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        backends = vb.Backends(_settings(), client)
+        messages = [{"role": "system", "content": "Be nice."}, PICTURE]
+        answers = [[p async for p in backends.chat(messages, [CAMERA, WAVE])] for _ in range(turns)]
+    return answers, bodies
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        "Multimodal data provided, but model does not support multimodal requests.",
+        "expected string or bytes-like object, got 'list'",
+    ],
+)
+async def test_a_model_that_cannot_see_still_answers(error: str) -> None:
+    """It is asked again without the picture, and from then on gets no pictures and no camera."""
+    answers, bodies = await _ask_with_pictures(error, 400)
+    assert answers == [[{"text": "Hi."}]] * 2
+    assert len(bodies) == 3  # refused, asked again in words, then in words at once
+    assert "what is this" in bodies[1]["messages"][1]["content"]
+    assert vb.CANT_SEE in bodies[2]["messages"][0]["content"]
+    assert [t["function"]["name"] for t in bodies[2]["tools"]] == ["wave"]
+
+
+@pytest.mark.asyncio
+async def test_a_passing_picture_error_is_not_remembered() -> None:
+    """The answer comes without the picture, but the next picture is tried again."""
+    answers, bodies = await _ask_with_pictures("Internal error", 500)
+    assert answers == [[{"text": "Hi."}]] * 2
+    assert len(bodies) == 4
+    assert "camera" in [t["function"]["name"] for t in bodies[3]["tools"]]
+
+
+@pytest.mark.asyncio
+async def test_a_wrong_key_is_still_an_error() -> None:
+    """Leaving the picture out doesn't help there: say what is wrong."""
+    with pytest.raises(vb.BridgeError, match="check the API key"):
+        await _ask_with_pictures("no", 401, turns=1)
