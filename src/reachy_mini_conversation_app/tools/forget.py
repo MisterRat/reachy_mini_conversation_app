@@ -1,8 +1,9 @@
+"""Forget something Reachy remembers about a person (see faces.py)."""
+
 import logging
 from typing import Any
 
-from reachy_mini_conversation_app.config import config
-from reachy_mini_conversation_app.memory import forget_memory_fact
+from reachy_mini_conversation_app.tools.remember import NEEDS_FACES
 from reachy_mini_conversation_app.tools.core_tools import Tool, ToolDependencies
 
 
@@ -10,47 +11,33 @@ logger = logging.getLogger(__name__)
 
 
 class Forget(Tool):
-    """Remove one long-term memory fact."""
+    """Remove something you remember about the person you are talking with."""
 
     name = "forget"
     description = (
-        "Remove a previously saved fact from long-term memory. Call this when the user asks you to forget something, "
-        "or when saved information becomes obsolete. Match by a specific free-text phrase present in the fact."
+        "Remove something you remember about the person in front of you (or the one you name). Call it when they ask "
+        "you to forget something, or when it is no longer true. Match by a phrase in the fact."
     )
     parameters_schema = {
         "type": "object",
         "properties": {
-            "query": {
+            "query": {"type": "string", "description": "A short phrase in the fact to remove (any case)."},
+            "name": {
                 "type": "string",
-                "description": (
-                    "A short search phrase that should be present in the fact to remove. Matching is case-insensitive."
-                ),
+                "description": "Who it is about, only if it isn't the person in front of you (optional).",
             },
         },
         "required": ["query"],
     }
 
     async def __call__(self, deps: ToolDependencies, **kwargs: Any) -> dict[str, Any]:
-        """Forget one memory fact by query."""
-        if not config.MEMORY_ENABLED:
-            return {"error": "Memory is disabled"}
-
+        """Forget one fact about a person."""
         query = kwargs.get("query")
         if not isinstance(query, str) or not query.strip():
-            logger.warning("forget: empty query")
             return {"error": "query must be a non-empty string"}
-
-        result = forget_memory_fact(deps.instance_path, query=query)
-        if result.removed is None:
-            logger.info("Tool call: forget query=%s no_match", query[:120])
-            return {"error": f'no memory matched "{query}"; nothing was removed'}
-
-        response: dict[str, Any] = {
-            "removed": result.removed.text,
-            "memory_id": result.removed.id,
-        }
-        if len(result.candidates) > 1:
-            response["other_matches"] = [fact.text for fact in result.candidates[1:]]
-
-        logger.info("Tool call: forget query=%s removed=%s", query[:120], result.removed.text[:120])
-        return response
+        faces = deps.faces
+        if faces is None:
+            return {"error": NEEDS_FACES}
+        result: dict[str, Any] = faces.forget_detail(query, str(kwargs.get("name") or "").strip() or None)
+        logger.info("Tool call: forget (%s)", "done" if result.get("ok") else result.get("error"))
+        return result

@@ -74,7 +74,8 @@ def test_listening_applies_immediately_and_preserves_queued_changes(monkeypatch:
     manager.set_listening(True)
     manager._poll_signals(0.0)
     assert manager.get_status()["is_listening"]
-    assert manager._calculate_blended_antennas((0.7, -0.7)) == (0.0, 0.0)
+    # The antennas keep moving while it listens.
+    assert manager._calculate_blended_antennas((0.7, -0.7)) == pytest.approx((0.7, -0.7))
 
     manager.set_listening(False)
     manager.set_listening(True)
@@ -278,12 +279,12 @@ def test_listening_settles_a_held_pose_back_to_rest() -> None:
     assert commanded == pytest.approx(tuple(antennas))
     assert REST_ANTENNAS[0] < commanded[0] < 1.5
 
-    # The last tick of the glide reaches rest; after it, nothing glides again and the antennas stay frozen there.
+    # The last tick of the glide reaches rest; after it, nothing glides again and the antennas move freely.
     head, antennas, body_yaw = manager._get_primary_pose(now + settle.duration)
     manager._last_commanded_pose = (head, manager._calculate_blended_antennas(antennas), body_yaw)
     manager._update_primary_motion(now + settle.duration + 0.01)
     assert manager.state.current_move is None
-    assert manager._calculate_blended_antennas((0.7, -0.7)) == pytest.approx(REST_ANTENNAS, abs=1e-6)
+    assert manager._calculate_blended_antennas((0.7, -0.7)) == pytest.approx((0.7, -0.7))
 
 
 def test_settle_waits_for_listening_and_gives_way_to_any_move() -> None:
