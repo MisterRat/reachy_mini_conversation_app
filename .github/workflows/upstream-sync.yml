@@ -6,8 +6,9 @@
 # - Merges cleanly: pushes the branch `sync/pollen` and opens (or updates) a
 #   pull request. Its checks run like on any pull request (Pollen's tests,
 #   lint, and the fork checks). All green: click Merge.
-# - Conflicts: pushes nothing and opens an issue "Pollen update needs a hand"
-#   listing the files and the Pollen commits involved.
+# - Conflicts: pushes nothing and lists the files and the Pollen commits on the
+#   run's page. That is no failure (no email): it has to be resolved when Pollen
+#   releases, and "Follow Pollen's releases" does fail then.
 #
 # Needs the repository secret SYNC_TOKEN (see fork/README.md): GitHub's
 # built-in token may not push Pollen's workflow changes, and pull requests it
@@ -27,7 +28,6 @@ concurrency:
 
 env:
   BRANCH: sync/pollen
-  ISSUE_TITLE: Pollen update needs a hand
 
 jobs:
   sync:
@@ -69,30 +69,17 @@ jobs:
           echo "code=$?" >> "$GITHUB_OUTPUT"
           cat merge-report.md
 
-      - name: Conflicts -> open an issue
+      # The files and commits are on the run's page already (upstream.py).
+      - name: Conflicts -> a note on the run's page
         if: steps.merge.outputs.code == '3'
         env:
-          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           FILES: ${{ steps.merge.outputs.conflicts }}
         run: |
+          echo "::warning title=Pollen's latest code needs a hand::Pollen and the fork changed the same lines in: $FILES. Nothing was pushed."
           {
-            echo "Pollen's latest \`main\` doesn't merge into the fork by itself."
             echo
-            echo "Files where Pollen and the fork changed the same lines:"
-            for f in $FILES; do echo "- \`$f\`"; done
-            echo
-            echo "Details (and the Pollen commits involved): $RUN_URL"
-            echo
-            echo "Nothing was pushed. Resolve it in a session, then run *Sync with Pollen* again."
-          } > issue.md
-          number=$(gh issue list --state open --search "\"$ISSUE_TITLE\" in:title" --json number --jq '.[0].number')
-          if [ -n "$number" ]; then
-            gh issue comment "$number" --body-file issue.md
-          else
-            gh issue create --title "$ISSUE_TITLE" --body-file issue.md
-          fi
-          exit 1
+            echo "Nothing was pushed. Resolve it in a session, at the latest when Pollen releases this code."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Other failure
         if: steps.merge.outputs.code != '0' && steps.merge.outputs.code != '3'
@@ -118,9 +105,4 @@ jobs:
             gh pr edit "$number" --title "Update from Pollen ($COUNT commits)" --body-file pr.md
           else
             gh pr create --base main --head "$BRANCH" --title "Update from Pollen ($COUNT commits)" --body-file pr.md
-          fi
-          # A clean sync settles an earlier conflict issue.
-          old=$(gh issue list --state open --search "\"$ISSUE_TITLE\" in:title" --json number --jq '.[0].number')
-          if [ -n "$old" ]; then
-            gh issue close "$old" --comment "Pollen's main merges cleanly again: see the pull request from \`$BRANCH\`."
           fi

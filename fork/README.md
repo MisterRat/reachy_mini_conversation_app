@@ -207,7 +207,7 @@ The same automation as the robot fork ([its fork/README.md](https://github.com/M
 | **Follow Pollen's releases** (`pollen-release.yml`) | daily | nothing: Pollen's `vX.Y.Z` becomes `vX.Y.Z-local` once every check passes, and Studio is told |
 | **Fork checks** (`fork-checks.yml`) | every PR, push and release | nothing, unless one goes red |
 
-Conflicts push nothing and open an issue *Pollen update needs a hand*.
+Conflicts push nothing. The weekly sync notes them on its run's page; for a Pollen release the run fails.
 
 **One-time setup:** the `SYNC_TOKEN` token from the robot fork's setup also needs this
 repository: GitHub → Settings → Developer settings → Fine-grained tokens → *Reachy fork sync* →
