@@ -490,3 +490,29 @@ async def test_a_wrong_key_is_still_an_error() -> None:
     """Leaving the picture out doesn't help there: say what is wrong."""
     with pytest.raises(vb.BridgeError, match="check the API key"):
         await _ask_with_pictures("no", 401, turns=1)
+
+
+@pytest.mark.asyncio
+async def test_a_thank_you_made_up_from_noise_is_dropped() -> None:
+    """A noise that recognition writes as "Thank you." reaches neither the app nor the AI."""
+    servers = FakeServers([])
+    settings = _settings()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/audio/transcriptions"):
+            return httpx.Response(200, json={"text": " Thank you."})
+        return servers.handler(request)
+
+    bridge = vb.VoiceBridge(settings, vad_factory=LoudVAD, transport=httpx.MockTransport(handler))
+    await asyncio.to_thread(bridge.start)
+    try:
+        client = AsyncOpenAI(api_key="x", base_url="http://127.0.0.1/v1", websocket_base_url=settings.ws_url())
+        async with client.realtime.connect(model="any") as conn:
+            await conn.input_audio_buffer.append(audio=_pcm(0, 0.3))
+            await conn.input_audio_buffer.append(audio=_pcm(3000, 1.0))
+            await conn.input_audio_buffer.append(audio=_pcm(0, 0.5))
+            events = await _events_until(conn, "conversation.item.input_audio_transcription.completed")
+    finally:
+        bridge.stop()
+    assert events[-1].transcript == ""
+    assert not [kind for kind, _body in servers.requests if kind == "llm"]

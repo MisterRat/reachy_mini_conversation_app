@@ -231,3 +231,18 @@ async def test_microphone_to_antennas(monkeypatch: pytest.MonkeyPatch, sound: di
     assert busy == [True]
     await handler.shutdown()
     assert handler._name_listener is None and handler._name_heard_check is None
+
+
+def test_a_made_up_thank_you_is_noticed(sound: dict[str, Any]) -> None:
+    """Speech recognition writes "Thank you." for noises: the sound tells whether anyone said it."""
+    noise = np.random.default_rng(4)
+    t = np.arange(16000) / 16000
+    knock = (noise.normal(size=16000) * np.exp(-t * 30) * 6000).astype(np.int16)
+    fan = np.convolve(noise.normal(size=16000), np.ones(8) / 8, "same")
+    for made_up in (knock, (fan * 2000).astype(np.int16), sound["kitchen"]):
+        assert nl.only_a_noise("Thank you.", made_up)
+        assert nl.only_a_noise(" Thank you. Thank you.", made_up)
+        assert not nl.only_a_noise("Thank you, Reachy.", made_up)  # anything else is believed
+        assert not nl.only_a_noise("Stop.", made_up)
+    assert not nl.only_a_noise("Thank you.", sound["thanks"])
+    assert not nl.only_a_noise("Thanks!", sound["thanks"])  # written the other way, said all the same

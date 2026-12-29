@@ -538,6 +538,54 @@ class NameListener:
                 awake = False
 
 
+# Speech recognition is known to write these when it is given a noise with nobody talking.
+_PHANTOMS = {
+    "thank you",
+    "thanks",
+    "thank you very much",
+    "thank you so much",
+    "thanks a lot",
+    "thank you for watching",
+    "thanks for watching",
+    "thank you for listening",
+    "please subscribe",
+}
+# Lenient on purpose: losing a real one is worse than keeping a made-up one. Said by 28 computer voices, with echo
+# and noise, about 1 in 100 scored lower; of noises and scraps of other talk, more than 8 in 10 do.
+_REALLY_SAID = -3.5
+
+
+@lru_cache(maxsize=1)
+def _second_model() -> SoundModel:
+    return SoundModel()  # apart from the listening one, which runs on its own thread
+
+
+def only_a_noise(text: str, sound: npt.NDArray[np.int16]) -> bool:
+    """Return True when *text* is only a phrase speech recognition makes up from noise, and nobody said it.
+
+    Only those phrases are doubted, and only when the whole text is one; the sound
+    itself decides, so a real "thank you" is kept. Takes 16 kHz sound.
+    """
+    parts = [" ".join(re.findall(r"[a-z]+", part)) for part in re.split(r"[.!?,]+", text.lower())]
+    said = [part for part in parts if part]
+    if not said or not set(said) <= _PHANTOMS or len(sound) > 15 * RATE:
+        return False
+    model = _second_model()
+    model.reset()
+    # "Thanks" may be written as "Thank you" and the other way round: either will do.
+    scorer = Scorer([Heard(p, sounds_of(p), 0.0) for p in dict.fromkeys((said[0], "thank you", "thanks"))])
+    padded = np.concatenate([sound.reshape(-1), np.zeros(int(0.4 * RATE), np.int16)])
+    lines = model.feed(np.asarray(padded / 32768, dtype=np.float32))
+    best = max((float(scorer.scores(line).max()) for line in lines), default=NEVER)
+    logger.info(
+        "A thank-you phrase, %s: %.1f (%.1f or more is kept)",
+        "said" if best >= _REALLY_SAID else "made up from a noise",
+        best,
+        _REALLY_SAID,
+    )
+    return best < _REALLY_SAID
+
+
 def about(names: Sequence[str]) -> list[dict[str, Any]]:
     """Describe how well each name can be heard (Studio shows this next to the name)."""
     out = []

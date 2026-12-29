@@ -704,6 +704,8 @@ class Session:
                         await asyncio.to_thread(save_heard, Path(self.backends.settings.heard_dir), audio, text, stamp)
                     except OSError as exc:
                         logger.warning("Couldn't save what was heard: %s", exc)
+                if text and await _made_up(text, audio):
+                    text = ""
             except Exception as exc:  # noqa: BLE001 - reported to the app, the conversation goes on
                 logger.warning("Speech recognition failed: %s", exc)
                 await self.error(f"Speech recognition failed: {exc}")
@@ -1013,6 +1015,17 @@ def _robot_name() -> str:
         return str(settings_from_env().name or "")
     except Exception:  # noqa: BLE001 - only a hint
         return ""
+
+
+async def _made_up(text: str, audio: NDArray[np.int16]) -> bool:
+    """Whether *text* is a "Thank you." that recognition wrote for a noise (see name_listener)."""
+    from reachy_mini_conversation_app import name_listener
+
+    try:
+        return await asyncio.to_thread(name_listener.only_a_noise, text, audio)
+    except Exception as exc:  # noqa: BLE001 - when in doubt, believe the text
+        logger.warning("Couldn't check %r against the sound: %s", text, exc)
+        return False
 
 
 def _name_hint() -> str:

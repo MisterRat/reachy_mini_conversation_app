@@ -154,6 +154,10 @@ needs the name. During a game or recipe only "End follow-up" does.
 **One text for all personalities.** `global_prompt.txt` in the app's folder (Studio's *Global System Prompt*)
 goes before the instructions of whichever personality is active.
 
+**Made-up "Thank you."** Speech recognition of the Whisper kind writes "Thank you." when it is given a noise. When
+the whole text is one of those phrases, the sound itself is checked with the name listener's model, and the text is
+dropped when nobody said it; a real "thank you" is kept.
+
 **Other spellings.** Each personality can list other ways speech recognition writes the name
 (`answers_to` in its `profile.md`, for example `answers_to = ["Zoe", "Zoee"]` for Zoey). Reachy
 answers to those too, and the AI is told they are its name, so it never corrects anyone. The
