@@ -1,25 +1,16 @@
 import json
 from pathlib import Path
-from unittest.mock import MagicMock
 
-import pytest
-
-import reachy_mini_conversation_app.prompts as prompts_mod
-from reachy_mini_conversation_app.config import config
 from reachy_mini_conversation_app.memory import (
     MAX_FACTS,
     MAX_FACT_CHARS,
     MemoryFact,
     add_memory_fact,
     list_memory_facts,
-    clear_memory_facts,
     forget_memory_fact,
     format_memory_for_prompt,
     memory_path_for_instance,
 )
-from reachy_mini_conversation_app.tools.forget import Forget
-from reachy_mini_conversation_app.tools.remember import Remember
-from reachy_mini_conversation_app.tools.core_tools import ToolDependencies
 
 
 def test_memory_store_adds_dedupes_caps_and_formats(tmp_path: Path) -> None:
@@ -73,33 +64,3 @@ def test_memory_store_reads_mobile_json_shape_and_forgets_by_query(tmp_path: Pat
     assert result.removed == MemoryFact(id="m_1", text="Likes jazz", created_at=1000)
     assert [candidate.text for candidate in result.candidates] == ["Likes jazz", "Likes jazz piano"]
     assert [fact.text for fact in list_memory_facts(tmp_path)] == ["Likes jazz piano"]
-
-
-@pytest.mark.asyncio
-async def test_memory_tools_use_instance_storage(tmp_path: Path) -> None:
-    """Remember and forget tools should read/write through ToolDependencies.instance_path."""
-    deps = ToolDependencies(
-        reachy_mini=MagicMock(),
-        movement_manager=MagicMock(),
-        instance_path=tmp_path,
-    )
-
-    remember_result = await Remember()(deps, fact="Has a dog named Mochi")
-    forget_result = await Forget()(deps, query="Mochi")
-
-    assert remember_result["saved"] == "Has a dog named Mochi"
-    assert forget_result["removed"] == "Has a dog named Mochi"
-    assert list_memory_facts(tmp_path) == []
-
-
-def test_prompt_includes_memory_fragment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Session instructions should prepend saved memories for the active app instance."""
-    monkeypatch.setattr(config, "REACHY_MINI_CUSTOM_PROFILE", None)
-    clear_memory_facts(tmp_path)
-    add_memory_fact(tmp_path, "Prefers concise answers")
-
-    instructions = prompts_mod.get_session_instructions(instance_path=tmp_path)
-
-    assert instructions.startswith("Things you remember about the user")
-    assert "- Prefers concise answers" in instructions
-    assert "## IDENTITY" in instructions

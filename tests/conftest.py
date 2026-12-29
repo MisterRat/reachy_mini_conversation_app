@@ -40,3 +40,11 @@ def _no_gesture_model_on_disk_or_network(monkeypatch: pytest.MonkeyPatch, tmp_pa
     monkeypatch.setattr(gestures, "user_cache_dir", lambda *_args, **_kwargs: str(tmp_path / "app-cache"))
     monkeypatch.setattr(gestures, "_session", None)
     monkeypatch.setattr(gestures, "_fetch_thread", None)
+
+
+@pytest.fixture(autouse=True)
+def _no_robot_agenda(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Don't ask a robot on this machine whether it keeps timers (a refused connection takes seconds on Windows)."""
+    import reachy_mini_conversation_app.assistant as assistant
+
+    monkeypatch.setattr(assistant, "_supported", False)

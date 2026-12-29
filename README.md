@@ -14,6 +14,8 @@ tags:
 
 # Reachy Mini conversation app
 
+> **Local-first fork.** This fork reaches nothing on the internet unless you turn it on, and talks through your own AI and voice servers. [Reachy Mini Local Studio](https://github.com/MisterRat/Reachy_Mini_Local_Studio) installs it on the robot and sets it up. What is different: [fork/README.md](fork/README.md). Below is Pollen's own README; its Hugging Face defaults don't apply here.
+
 Conversational app for the Reachy Mini robot combining realtime voice, vision, personality-aware tools, and choreographed motion.
 
 ![Reachy Mini Dance](docs/assets/reachy_mini_dance.gif)
